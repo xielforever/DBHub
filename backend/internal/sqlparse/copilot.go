@@ -134,6 +134,9 @@ func validatePostgresCopilot(stmt *Statement, database string, objects []aiapi.O
 	aliases := map[string]tableRef{}
 	physical := map[string]tableRef{}
 	badTable, badColumn, badFunc := "", "", ""
+	// SELECT 输出别名（如 SUM(x) AS total_amount）允许在 ORDER BY／GROUP BY 中被引用，
+	// 不能当成缺失的表字段。
+	outputAliases := map[string]bool{}
 
 	// 第一遍先只收集 CTE 名称：pg_query 的 JSON 里 fromClause 可能早于 withClause 出现，
 	// 若与表收集合并会把 CTE 引用误判为物理表。
@@ -142,11 +145,13 @@ func validatePostgresCopilot(stmt *Statement, database string, objects []aiapi.O
 			ctes[strings.ToLower(text(value["ctename"]))] = true
 		}
 	})
-	// 第二遍收集表、别名与函数；第三遍再解析字段，避免依赖遍历顺序。
+	// 第二遍收集表、别名、输出别名与函数；第三遍再解析字段，避免依赖遍历顺序。
 	Walk(stmt.PG, func(key string, value map[string]any) {
 		switch key {
-		case "CommonTableExpr":
-			ctes[strings.ToLower(text(value["ctename"]))] = true
+		case "ResTarget":
+			if name := text(value["name"]); name != "" {
+				outputAliases[strings.ToLower(name)] = true
+			}
 		case "RangeVar":
 			ref := tableRef{database: text(value["catalogname"]), schema: text(value["schemaname"]), table: text(value["relname"])}
 			if ref.table == "" || (ref.schema == "" && ctes[strings.ToLower(ref.table)]) {
@@ -194,6 +199,9 @@ func validatePostgresCopilot(stmt *Statement, database string, objects []aiapi.O
 			badColumn = "引用了未知的表别名：" + qualifier
 			return
 		}
+		if outputAliases[strings.ToLower(column)] {
+			return
+		}
 		if len(ctes) > 0 {
 			return
 		}
@@ -235,6 +243,7 @@ func validateMySQLCopilot(stmt *Statement, database string, objects []aiapi.Obje
 	aliases := map[string]tableRef{}
 	physical := map[string]tableRef{}
 	badTable, badColumn, badFunc := "", "", ""
+	outputAliases := map[string]bool{}
 
 	for _, t := range stmt.Tables {
 		ref := tableRef{database: t.Database, table: t.Name}
@@ -253,6 +262,10 @@ func validateMySQLCopilot(stmt *Statement, database string, objects []aiapi.Obje
 					aliases[strings.ToLower(n.As.String())] = ref
 				}
 			}
+		case *mysqlparser.AliasedExpr:
+			if name := strings.ToLower(n.As.String()); name != "" {
+				outputAliases[name] = true
+			}
 		case *mysqlparser.FuncExpr:
 			name := strings.ToLower(n.Name.String())
 			if !allowedFunctions[name] {
@@ -265,6 +278,9 @@ func validateMySQLCopilot(stmt *Statement, database string, objects []aiapi.Obje
 					if set.hasColumn("", ref.table, column) {
 						return true, nil
 					}
+				}
+				if outputAliases[strings.ToLower(column)] {
+					return true, nil
 				}
 				badColumn = "引用了授权对象中不存在的字段：" + column
 				return true, nil
