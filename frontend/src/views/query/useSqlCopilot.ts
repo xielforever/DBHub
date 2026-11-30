@@ -7,7 +7,7 @@ import {
   type CopilotPreview,
   type CopilotProvider,
   type CopilotResult,
-} from '../api/copilot'
+} from '../../api/copilot'
 
 export type CopilotPhase = 'idle' | 'previewing' | 'confirming' | 'loading' | 'result' | 'failed'
 

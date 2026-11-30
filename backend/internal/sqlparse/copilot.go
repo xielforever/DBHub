@@ -135,6 +135,14 @@ func validatePostgresCopilot(stmt *Statement, database string, objects []aiapi.O
 	physical := map[string]tableRef{}
 	badTable, badColumn, badFunc := "", "", ""
 
+	// 第一遍先只收集 CTE 名称：pg_query 的 JSON 里 fromClause 可能早于 withClause 出现，
+	// 若与表收集合并会把 CTE 引用误判为物理表。
+	Walk(stmt.PG, func(key string, value map[string]any) {
+		if key == "CommonTableExpr" {
+			ctes[strings.ToLower(text(value["ctename"]))] = true
+		}
+	})
+	// 第二遍收集表、别名与函数；第三遍再解析字段，避免依赖遍历顺序。
 	Walk(stmt.PG, func(key string, value map[string]any) {
 		switch key {
 		case "CommonTableExpr":
@@ -149,49 +157,52 @@ func validatePostgresCopilot(stmt *Statement, database string, objects []aiapi.O
 				aliases[strings.ToLower(alias)] = ref
 			}
 		case "FuncCall":
-			name := lastString(value["funcname"])
-			name = strings.ToLower(name)
+			name := strings.ToLower(lastString(value["funcname"]))
 			if name == "" {
-				// 无名称通常是运算符或内置语法构造，无法据此判定副作用，保守拒绝。
 				badFunc = "存在无法识别的函数调用"
 				return
 			}
 			if !allowedFunctions[name] && !strings.HasPrefix(name, "pg_catalog.") {
 				badFunc = "包含未登记的只读函数：" + name
 			}
-		case "ColumnRef":
-			parts := stringList(value["fields"])
-			if len(parts) == 0 {
-				return // 星号或不可静态解析的选择
-			}
-			column := parts[len(parts)-1]
-			qualifier := ""
-			if len(parts) >= 2 {
-				qualifier = parts[len(parts)-2]
-			}
-			if qualifier != "" {
-				if ref, ok := aliases[strings.ToLower(qualifier)]; ok {
-					if !set.hasColumn(ref.schema, ref.table, column) {
-						badColumn = "引用了表中不存在的字段：" + column
-					}
-					return
-				}
-				if ctes[strings.ToLower(qualifier)] {
-					return // CTE 输出列无法静态解析
-				}
-				badColumn = "引用了未知的表别名：" + qualifier
-				return
-			}
-			if len(ctes) > 0 {
-				return
-			}
-			for _, ref := range physical {
-				if set.hasColumn(ref.schema, ref.table, column) {
-					return
-				}
-			}
-			badColumn = "引用了授权对象中不存在的字段：" + column
 		}
+	})
+
+	Walk(stmt.PG, func(key string, value map[string]any) {
+		if key != "ColumnRef" {
+			return
+		}
+		parts := stringList(value["fields"])
+		if len(parts) == 0 {
+			return // 星号或不可静态解析的选择
+		}
+		column := parts[len(parts)-1]
+		qualifier := ""
+		if len(parts) >= 2 {
+			qualifier = parts[len(parts)-2]
+		}
+		if qualifier != "" {
+			if ref, ok := aliases[strings.ToLower(qualifier)]; ok {
+				if !set.hasColumn(ref.schema, ref.table, column) {
+					badColumn = "引用了表中不存在的字段：" + column
+				}
+				return
+			}
+			if ctes[strings.ToLower(qualifier)] {
+				return // CTE 输出列无法静态解析
+			}
+			badColumn = "引用了未知的表别名：" + qualifier
+			return
+		}
+		if len(ctes) > 0 {
+			return
+		}
+		for _, ref := range physical {
+			if set.hasColumn(ref.schema, ref.table, column) {
+				return
+			}
+		}
+		badColumn = "引用了授权对象中不存在的字段：" + column
 	})
 
 	for _, ref := range physical {
