@@ -325,6 +325,8 @@ func classify(method, path string) (action, resource, name string) {
 		return "AI_ASSIST", "AI", "preview"
 	case body == "ai/sql/completions":
 		return "AI_ASSIST", "AI", "complete"
+	case body == "ai/chat/stream":
+		return "AI_ASSIST", "AI", "chat"
 	case body == "query/transaction/begin":
 		return "TRANSACTION_BEGIN", "TRANSACTION", ""
 	case body == "query/transaction/commit":

@@ -50,17 +50,20 @@ type Provider struct {
 
 // Handler 持有当前进程的模型供应方、短期上下文、请求防重与授权元数据依赖。
 type Handler struct {
-	providers []Provider
-	byID      map[string]Provider
-	client    *http.Client
-	store     ContextStore
-	requests  RequestStore
-	meta      MetadataSource
-	validator SQLValidator
+	providers     []Provider
+	byID          map[string]Provider
+	client        *http.Client
+	store         ContextStore
+	requests      RequestStore
+	meta          MetadataSource
+	validator     SQLValidator
 	conversations copilot.Repository
 
 	mu     sync.Mutex
 	active map[int64]bool
+
+	streamsMu     sync.Mutex
+	activeStreams map[string]context.CancelFunc
 }
 
 // Option 可选装配项，保持默认构造的兼容性。
@@ -79,8 +82,9 @@ func WithMetadata(meta MetadataSource) Option {
 // New 构造处理器。非法供应方被跳过，不会以残缺配置尝试外发。
 func New(providers []Provider, opts ...Option) *Handler {
 	h := &Handler{
-		byID:   map[string]Provider{},
-		active: map[int64]bool{},
+		byID:          map[string]Provider{},
+		active:        map[int64]bool{},
+		activeStreams: map[string]context.CancelFunc{},
 		client: &http.Client{
 			Timeout: upstreamTimeout,
 			// 模型接口不应重定向；跟随重定向会把凭据带到非预期主机。

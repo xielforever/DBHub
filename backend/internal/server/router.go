@@ -348,6 +348,8 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 			aiapi.WithValidator(sqlparse.NewCopilotValidator()),
 		)
 		aiH.SetConversations(deps.AIConversations)
+		mux.Handle("POST /api/v1/ai/chat/stream", middleware.Chain(http.HandlerFunc(aiH.ChatStream), requireAuth))
+		mux.Handle("POST /api/v1/ai/chat/{message_id}/stop", middleware.Chain(http.HandlerFunc(aiH.StopChat), requireAuth))
 		mux.Handle("GET /api/v1/ai/status", middleware.Chain(http.HandlerFunc(aiH.Status), requireAuth))
 		mux.Handle("POST /api/v1/ai/sql/previews", middleware.Chain(http.HandlerFunc(aiH.Preview), requireAuth))
 		mux.Handle("POST /api/v1/ai/sql/completions", middleware.Chain(http.HandlerFunc(aiH.Completion), requireAuth))
