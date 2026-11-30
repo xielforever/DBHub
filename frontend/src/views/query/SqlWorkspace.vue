@@ -453,6 +453,11 @@ async function activateTab(tab: ScriptTab, keepTarget = false) {
   if (liveExecution.value.context) previous.outcome = markRaw(liveExecution.value)
   switchingTab.value = true
   activeTab.value = tab
+  // Copilot 面板按标签隔离：切换标签即作废上一标签的预览与结果，
+  // 避免在 B 标签看到 A 的生成内容并误替换。
+  copilot.resetResult()
+  copilotCandidates.value = []
+  copilotPickerOpen.value = false
   if (mobileView.value !== 'resources') selectMobileView('editor')
   let restore: Promise<void> | undefined
   if (keepTarget && currentTarget && tab.script && matchesScriptType(currentTarget.source, tab.script.script_type)) {
@@ -861,7 +866,8 @@ onBeforeUnmount(() => {
       </div>
     </aside>
     <WorkbenchResizeHandle v-if="desktop && showResources" v-model="resourceWidth" direction="vertical" label="调整脚本区宽度" :min="200" :max="360" />
-    <div v-show="desktop || mobileView !== 'resources'" class="sql-workbench min-w-0" :class="{ 'sql-workbench--results-hidden': !showResults, 'sql-workbench--chart-expanded': chartExpanded }">
+    <div v-show="desktop || mobileView !== 'resources'" class="sql-workbench min-w-0"
+      :class="{ 'sql-workbench--results-hidden': !showResults, 'sql-workbench--chart-expanded': chartExpanded, 'lg:pr-[360px]': copilotOpen && copilotAvailable }">
     <section v-show="desktop ? !chartExpanded : mobileView === 'editor'" id="sql-editor"
       class="sql-editor-surface glass-panel flex min-h-0 flex-col overflow-hidden" aria-labelledby="sql-editor-title">
       <WorkbenchScriptTabs ref="tabBar" :tabs="tabLabels" :active-key="activeTab.key" :panel-id="editorPanelId"
