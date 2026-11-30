@@ -83,11 +83,17 @@ const contextJson = computed(() => ({
   objects: objects.value,
 }))
 
+// 版本分组键：助手消息挂在本轮用户消息下；没有父消息的旧数据各自独立成组，
+// 避免把所有无父消息折叠成同一轮的多个版本。
+function groupKey(message: CopilotMessage): string {
+  return message.parent_message_id || message.id
+}
+
 const displayThread = computed(() => {
   const groups = new Map<string, CopilotMessage[]>()
   for (const message of chat.messages.value) {
     if (message.role !== 'assistant') continue
-    const key = message.parent_message_id || 'root'
+    const key = groupKey(message)
     const list = groups.get(key) ?? []
     list.push(message)
     groups.set(key, list)
@@ -99,18 +105,17 @@ const displayThread = computed(() => {
   }
   return chat.messages.value.filter(message => {
     if (message.role === 'user') return true
-    const key = message.parent_message_id || 'root'
-    return chosen.get(key) === message.id
+    return chosen.get(groupKey(message)) === message.id
   })
 })
 function siblingsOf(message: CopilotMessage) {
-  const key = message.parent_message_id || 'root'
-  return chat.messages.value.filter(item => item.role === 'assistant' && (item.parent_message_id || 'root') === key)
+  const key = groupKey(message)
+  return chat.messages.value.filter(item => item.role === 'assistant' && groupKey(item) === key)
 }
 function versionLabel(message: CopilotMessage) {
   const siblings = siblingsOf(message)
   const index = siblings.findIndex(item => item.id === message.id)
-  return { index: index + 1, total: siblings.length, key: message.parent_message_id || 'root' }
+  return { index: index + 1, total: siblings.length, key: groupKey(message) }
 }
 function switchVersion(message: CopilotMessage, step: number) {
   const siblings = siblingsOf(message)

@@ -59,4 +59,5 @@ type Repository interface {
 	AppendMessage(ctx context.Context, conversationID, role string, content json.RawMessage, status string, parentID *string, model *string, promptTokens, completionTokens *int) (Message, error)
 	UpdateMessage(ctx context.Context, messageID string, content json.RawMessage, status string, promptTokens, completionTokens *int) (Message, error)
 	History(ctx context.Context, conversationID string, limit int) ([]Message, error)
+	UserMessageBefore(ctx context.Context, conversationID string, seq int) (Message, error)
 }

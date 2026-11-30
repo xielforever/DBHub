@@ -192,12 +192,20 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 	} else if regenerate.ParentMessageID != nil {
 		userMessage, _ = h.conversations.Message(r.Context(), *regenerate.ParentMessageID)
 	} else {
-		httpx.Fail(w, httpx.BadRequest("该消息没有可重新生成的上下文"))
-		return
+		// 兼容旧数据：没有父消息时回退到最近一条用户消息。
+		previous, lookupErr := h.conversations.UserMessageBefore(r.Context(), conversation.ID, regenerate.Seq)
+		if lookupErr != nil {
+			httpx.Fail(w, httpx.BadRequest("该消息没有可重新生成的上下文"))
+			return
+		}
+		userMessage = previous
 	}
 
+	// 助手消息统一挂在“本轮用户消息”下：同一轮内的重新生成成为版本分支，
+	// 不同轮次互不折叠。
+	parent := userMessage.ID
 	assistant, err := h.conversations.AppendMessage(r.Context(), conversation.ID, "assistant",
-		json.RawMessage(`{"summary":"正在生成"}`), "streaming", messageParent(regenerate), &provider.Model, nil, nil)
+		json.RawMessage(`{"summary":"正在生成"}`), "streaming", &parent, &provider.Model, nil, nil)
 	if err != nil {
 		httpx.Fail(w, httpx.Internal("保存助手消息失败", err))
 		return
@@ -424,14 +432,6 @@ func userText(input ModelInput) string {
 		return input.Prompt
 	}
 	return input.SQL
-}
-
-func messageParent(regenerate *copilot.Message) *string {
-	if regenerate == nil {
-		return nil
-	}
-	id := regenerate.ID
-	return &id
 }
 
 func hashBytes(raw []byte) string {

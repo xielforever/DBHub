@@ -311,3 +311,11 @@ func (r *AIConversationRepository) History(ctx context.Context, conversationID s
 	}
 	return out, rows.Err()
 }
+
+// UserMessageBefore 返回 seq 之前最近的一条用户消息，用于兼容旧数据的重新生成。
+func (r *AIConversationRepository) UserMessageBefore(ctx context.Context, conversationID string, seq int) (AIMessage, error) {
+	row := r.pool.QueryRow(ctx, `SELECT `+aiMessageColumns+` FROM sys_ai_messages
+		WHERE workspace_id=$1 AND user_id=$2 AND conversation_id=$3 AND role='user' AND seq<$4
+		ORDER BY seq DESC LIMIT 1`, WorkspaceID(ctx), ActorID(ctx), conversationID, seq)
+	return scanAIMessage(row)
+}

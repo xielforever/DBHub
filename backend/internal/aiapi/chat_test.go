@@ -124,6 +124,22 @@ func (f *fakeConversations) History(context.Context, string, int) ([]copilot.Mes
 	return out, nil
 }
 
+func (f *fakeConversations) UserMessageBefore(_ context.Context, conversationID string, seq int) (copilot.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var found *copilot.Message
+	for i := range f.messages {
+		if f.messages[i].ConversationID == conversationID && f.messages[i].Role == "user" && f.messages[i].Seq < seq {
+			message := f.messages[i]
+			found = &message
+		}
+	}
+	if found == nil {
+		return copilot.Message{}, copilot.ErrMessageNotFound
+	}
+	return *found, nil
+}
+
 func TestChatStreamEmitsEventsAndPersists(t *testing.T) {
 	content := `{"summary":"按分类统计","sql":"SELECT public.orders.id FROM public.orders","assumptions":[],"uncertainties":[],"references":[{"database":"orders","schema":"public","table":"orders"}],"warnings":[]}`
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,6 +191,10 @@ func TestChatStreamEmitsEventsAndPersists(t *testing.T) {
 	}
 	if repo.autoTitle != "统计订单" {
 		t.Fatalf("auto title not applied: %q", repo.autoTitle)
+	}
+	// 助手消息必须挂在本轮用户消息下，保证前端按轮次分组与版本切换。
+	if assistant.ParentMessageID == nil || *assistant.ParentMessageID != repo.messages[0].ID {
+		t.Fatalf("assistant not anchored to user message: %+v", assistant.ParentMessageID)
 	}
 }
 
