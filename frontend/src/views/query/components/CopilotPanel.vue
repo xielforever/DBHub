@@ -61,11 +61,22 @@ const canSend = computed(() => {
   if (effectiveMode.value === 'generate') return !!input.value.trim() && objects.value.length > 0
   return !!attachments.value.sql.trim()
 })
+function statusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    streaming: '正在生成',
+    complete: '已完成',
+    failed: '失败',
+    cancelled: '已停止',
+    rejected: '未通过',
+  }
+  return labels[status] ?? status
+}
+
 const contextJson = computed(() => ({
   mode: effectiveMode.value,
   dialect: props.dialect,
   database: props.database,
-  prompt: effectiveMode.value === 'generate' ? input.value.trim() : undefined,
+  prompt: input.value.trim() || undefined,
   sql: effectiveMode.value === 'generate' ? undefined : attachments.value.sql,
   sql_source: effectiveMode.value === 'generate' ? undefined : attachments.value.source,
   error_message: effectiveMode.value === 'fix' ? errorText.value : undefined,
@@ -162,7 +173,7 @@ function payloadBase() {
     database: props.database,
     mode: effectiveMode.value as 'generate' | 'explain' | 'fix',
     provider: chat.provider.value || undefined,
-    prompt: effectiveMode.value === 'generate' ? input.value.trim() : undefined,
+    prompt: input.value.trim() || undefined,
     sql: effectiveMode.value === 'generate' ? undefined : attachments.value.sql,
     sql_source: effectiveMode.value === 'generate' ? undefined : attachments.value.source,
     error_message: effectiveMode.value === 'fix' ? errorText.value : undefined,
@@ -172,10 +183,9 @@ function payloadBase() {
 
 async function send() {
   if (!canSend.value) return
-  const text = input.value
+  const payload = payloadBase()
   input.value = ''
-  await chat.send(payloadBase())
-  if (text && effectiveMode.value === 'generate') input.value = ''
+  await chat.send(payload)
   scrollBottom()
 }
 async function regenerate(message: CopilotMessage) {
@@ -297,7 +307,11 @@ onBeforeUnmount(() => {
           <div v-for="message in displayThread" :key="message.id" class="copilot-msg" :class="`copilot-msg--${message.role}`">
             <template v-if="message.role === 'user'">
               <div class="copilot-bubble">
-                <div v-if="objects.length" class="flex flex-wrap gap-1 mb-1">
+                <div class="flex flex-wrap gap-1 mb-1">
+                  <span v-if="(message.content as any).mode !== 'generate'" class="copilot-chip">
+                    SQL · {{ (message.content as any).source === 'selection' ? '选中内容' : '全文' }}
+                  </span>
+                  <span v-if="(message.content as any).error" class="copilot-chip">最近错误</span>
                   <span v-for="ref in objects" :key="`${ref.schema}.${ref.table}`" class="copilot-chip">{{ objectLabel(ref) }}</span>
                 </div>
                 {{ (message.content as any).text }}
@@ -306,7 +320,7 @@ onBeforeUnmount(() => {
             <template v-else>
               <div class="copilot-bubble copilot-bubble--assistant">
                 <div class="text-xs text-muted mb-1">
-                  {{ message.model || '模型' }} · {{ message.status === 'streaming' ? '正在生成' : message.status }}
+                  {{ message.model || '模型' }} · {{ statusLabel(message.status) }}
                 </div>
                 <template v-if="message.id === chat.activeAssistantId.value && chat.streaming.value">
                   <p class="text-xs text-muted">{{ chat.streamingText.value.slice(-400) || '等待首个分块…' }}</p>
@@ -359,7 +373,21 @@ onBeforeUnmount(() => {
             <button type="button" class="ghost-button !py-0.5 !px-2 text-xs ui-control-target" @click="openPicker">＋ 上下文</button>
             <button type="button" class="ghost-button !py-0.5 !px-2 text-xs ui-control-target" @click="showContext = !showContext">查看本次上下文</button>
           </div>
-          <pre v-if="showContext" class="copilot-code">{{ JSON.stringify(contextJson, null, 2) }}</pre>
+          <div v-if="showContext" class="copilot-context">
+            <p class="text-xs text-muted">
+              模型：{{ chat.provider.value || '默认' }} ｜ 提示词版本：{{ chat.promptVersion.value || '-' }}
+              ｜ 历史：{{ chat.lastMeta.value?.history_turns ?? 0 }} 轮{{ chat.lastMeta.value?.history_truncated ? '（已裁剪）' : '' }}
+              ｜ 上下文：{{ chat.lastMeta.value?.context_bytes ?? 0 }} 字节
+            </p>
+            <details open>
+              <summary class="text-xs cursor-pointer">系统提示词</summary>
+              <pre class="copilot-code">{{ chat.systemPrompt.value || '（未加载）' }}</pre>
+            </details>
+            <details>
+              <summary class="text-xs cursor-pointer">本轮上下文</summary>
+              <pre class="copilot-code">{{ JSON.stringify(contextJson, null, 2) }}</pre>
+            </details>
+          </div>
           <textarea v-model="input" class="glass-input !py-2 text-xs" rows="2" placeholder="描述你要的查询，或继续追问…"
             @keydown.enter.exact.prevent="send" />
           <div class="flex items-center gap-1 mt-1">

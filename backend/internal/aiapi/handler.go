@@ -161,7 +161,7 @@ func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r) {
 		return
 	}
-	httpx.OK(w, map[string]any{"configured": h.Configured(), "providers": h.Options()})
+	httpx.OK(w, map[string]any{"configured": h.Configured(), "providers": h.Options(), "system_prompt": chatSystemPrompt, "prompt_version": chatPromptVersion})
 }
 
 // chatRequest 是 OpenAI 兼容请求体的最小投影。

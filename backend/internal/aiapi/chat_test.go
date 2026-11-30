@@ -190,7 +190,7 @@ func TestChatStreamFailurePersistsFailedMessage(t *testing.T) {
 	h.client = upstream.Client()
 	h.SetConversations(repo)
 
-	body := `{"request_id":"a993f1c5-90a2-4e0f-b916-5c19e731ea88","connection_id":1,"database":"orders","mode":"explain","sql":"SELECT 1"}`
+	body := `{"request_id":"a993f1c5-90a2-4e0f-b916-5c19e731ea88","connection_id":1,"database":"orders","mode":"explain","prompt":"这段查询会不会全表扫描","sql":"SELECT 1"}`
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/ai/chat/stream", strings.NewReader(body))
 	r = r.WithContext(ctxWithClaims(claimsWithAction(ActionUse)))
 	w := httptest.NewRecorder()
@@ -203,5 +203,15 @@ func TestChatStreamFailurePersistsFailedMessage(t *testing.T) {
 	defer repo.mu.Unlock()
 	if len(repo.messages) != 2 || repo.messages[1].Status != "failed" {
 		t.Fatalf("failed message not persisted: %+v", repo.messages)
+	}
+	var userContent struct {
+		Text     string `json:"text"`
+		Question string `json:"question"`
+	}
+	if err := json.Unmarshal(repo.messages[0].Content, &userContent); err != nil {
+		t.Fatalf("user content invalid: %v", err)
+	}
+	if userContent.Question != "这段查询会不会全表扫描" || userContent.Text != "这段查询会不会全表扫描" {
+		t.Fatalf("question not kept in user message: %+v", userContent)
 	}
 }

@@ -6,6 +6,7 @@ import {
   type CopilotChatPayload,
   type CopilotConversation,
   type CopilotMessage,
+  type CopilotStreamMeta,
   type CopilotProvider,
   type CopilotResult,
 } from '../../api/copilot'
@@ -40,6 +41,9 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
   const activeAssistantId = ref('')
   const error = ref('')
   const lastRequestId = ref('')
+  const systemPrompt = ref('')
+  const promptVersion = ref('')
+  const lastMeta = ref<CopilotStreamMeta | null>(null)
   let controller: AbortController | null = null
 
   const current = computed(() => conversations.value.find(item => item.id === currentId.value) ?? null)
@@ -50,6 +54,8 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
       const data = await copilotApi.status()
       configured.value = data.configured
       providers.value = data.providers ?? []
+      systemPrompt.value = data.system_prompt ?? ''
+      promptVersion.value = data.prompt_version ?? ''
       if (!provider.value || !providers.value.some(item => item.id === provider.value)) {
         provider.value = providers.value[0]?.id ?? ''
       }
@@ -179,7 +185,7 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
     lastRequestId.value = requestId
     controller = new AbortController()
     streaming.value = true
-    const userText = payload.mode === 'generate' ? (payload.prompt ?? '') : (payload.sql ?? '')
+    const userText = (payload.prompt ?? '').trim() || payload.sql || ''
     appendLocalMessage({
       id: `local-user-${requestId}`,
       conversation_id: currentId.value,
@@ -212,6 +218,7 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
           signal: controller.signal,
           handlers: {
             onMeta: meta => {
+              lastMeta.value = meta
               currentId.value = meta.conversation_id
               patchLocalMessage(assistantLocalId, { id: meta.message_id, conversation_id: meta.conversation_id })
               assistantLocalId = meta.message_id
@@ -295,6 +302,7 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
     currentId, current, messages, messagesLoading,
     providers, provider, configured, statusLoading,
     streaming, streamingText, activeAssistantId, error, lastRequestId,
+    systemPrompt, promptVersion, lastMeta,
     loadStatus, loadConversations, openConversation, newConversation,
     renameConversation, setArchived, deleteConversation, send, regenerate, stop,
     applyResult, dispose,

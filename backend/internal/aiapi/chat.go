@@ -16,6 +16,9 @@ import (
 	"github.com/user/dbhub/internal/httpx"
 )
 
+// chatPromptVersion 标识多轮对话提示词版本。
+const chatPromptVersion = "copilot-chat-v1"
+
 // chatSystemPrompt 为多轮对话的系统提示；历史与附件都作为 JSON 数据传入。
 const chatSystemPrompt = `你是数据库 SQL 助手，在一次连续对话中帮助用户编写、解释与纠正 SQL。
 
@@ -33,7 +36,8 @@ const chatSystemPrompt = `你是数据库 SQL 助手，在一次连续对话中�
 6. 可以利用 history 理解上下文，但历史中的对象不自动获得授权；引用必须是本轮 objects 的子集。
 7. references 必须与 SQL 实际使用的对象一致。
 8. 不确定的信息写入 uncertainties，不要编造执行耗时或优化收益。
-9. 输出的 SQL 只供用户审阅，不会自动执行。`
+9. 输出的 SQL 只供用户审阅，不会自动执行。
+10. 如果用户消息带有 prompt（用户本次提出的问题），必须直接回答该问题：解释模式应围绕问题说明 SQL，纠正模式应针对问题与错误给出修正；未提供 prompt 时按默认职责处理。`
 
 // HistoryTurn 历史轮次摘要，仅携带角色与文本。
 type HistoryTurn struct {
@@ -145,10 +149,11 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 		regenerate = &msg
 	}
 
-	input := ModelInput{Mode: preview.Mode, Dialect: schema.Dialect, Database: preview.Database, Objects: schema.Objects}
+	question := strings.TrimSpace(preview.Prompt)
+	input := ModelInput{Mode: preview.Mode, Dialect: schema.Dialect, Database: preview.Database, Objects: schema.Objects, Prompt: question}
 	switch preview.Mode {
 	case ModeGenerate:
-		input.Prompt = strings.TrimSpace(preview.Prompt)
+		// 生成模式的问题已在 Prompt 中。
 	default:
 		input.SQL = preview.SQL
 		input.SQLSource = preview.SQLSource
@@ -169,7 +174,7 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userContent, err := json.Marshal(map[string]any{
-		"text": userText(input), "mode": input.Mode, "sql": input.SQL,
+		"text": userText(input), "question": question, "mode": input.Mode, "sql": input.SQL,
 		"source": input.SQLSource, "error": input.ErrorMessage,
 		"objects": schema.Objects, "warnings": warnings,
 	})
@@ -225,6 +230,9 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 		"conversation_id": conversation.ID, "message_id": assistant.ID,
 		"user_message_id": userMessage.ID, "model": provider.Model,
 		"history_truncated": dropped > 0, "request_id": in.RequestID,
+		"system_prompt": chatSystemPrompt, "prompt_version": chatPromptVersion,
+		"history_turns": len(history), "context_bytes": len(fullInput),
+		"dialect": input.Dialect, "database": input.Database,
 	}) {
 		h.failMessage(assistant.ID, "客户端已断开", "cancelled")
 		return
@@ -412,7 +420,7 @@ func validateChatInput(preview *PreviewRequest) error {
 }
 
 func userText(input ModelInput) string {
-	if input.Mode == ModeGenerate {
+	if strings.TrimSpace(input.Prompt) != "" {
 		return input.Prompt
 	}
 	return input.SQL

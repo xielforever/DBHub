@@ -66,7 +66,6 @@ func TestPreviewRejectsInvalidModeCombinations(t *testing.T) {
 	for name, body := range map[string]string{
 		"generate-without-objects": `{"mode":"generate","provider":"test","connection_id":1,"database":"orders","prompt":"x"}`,
 		"generate-with-sql":        `{"mode":"generate","provider":"test","connection_id":1,"database":"orders","prompt":"x","sql":"SELECT 1","objects":[{"database":"orders","schema":"public","table":"orders"}]}`,
-		"explain-with-prompt":      `{"mode":"explain","provider":"test","connection_id":1,"database":"orders","prompt":"x","sql":"SELECT 1"}`,
 		"fix-without-error":        `{"mode":"fix","provider":"test","connection_id":1,"database":"orders","sql":"SELECT 1"}`,
 		"unknown-mode":             `{"mode":"optimize","provider":"test","connection_id":1,"database":"orders","prompt":"x"}`,
 		"bad-sql-source":           `{"mode":"explain","provider":"test","connection_id":1,"database":"orders","sql":"SELECT 1","sql_source":"paragraph"}`,
@@ -78,6 +77,16 @@ func TestPreviewRejectsInvalidModeCombinations(t *testing.T) {
 	}
 	if meta.calls != 0 {
 		t.Fatal("invalid request reached metadata reads")
+	}
+}
+
+func TestPreviewAcceptsQuestionForExplain(t *testing.T) {
+	// 解释/纠错模式允许携带用户问题（prompt），用于回答“这段 SQL 有什么问题”。
+	meta := &fakeMetadata{schema: defaultSchema()}
+	h := previewHandler(t, meta, NewMemoryContextStore())
+	body := `{"mode":"explain","provider":"test","connection_id":1,"database":"orders","prompt":"这段查询会不会全表扫描","sql":"SELECT 1"}`
+	if w := postPreview(t, h, body, claimsWithAction(ActionUse)); w.Code != http.StatusOK {
+		t.Fatalf("explain with question rejected: %d %s", w.Code, w.Body.String())
 	}
 }
 

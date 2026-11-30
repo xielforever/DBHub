@@ -148,8 +148,9 @@ func (in *PreviewRequest) normalize() ([]string, error) {
 		if strings.TrimSpace(in.SQL) == "" {
 			return nil, httpx.BadRequest("解释或纠错必须提供 SQL")
 		}
-		if strings.TrimSpace(in.Prompt) != "" {
-			return nil, httpx.BadRequest("解释或纠错任务不接受任务描述")
+		// 解释/纠错的 prompt 表示用户针对这段 SQL 提出的问题，可选。
+		if runes := []rune(strings.TrimSpace(in.Prompt)); len(runes) > 2000 {
+			return nil, httpx.BadRequest("问题描述过长，请精简到 2000 字以内")
 		}
 		switch in.SQLSource {
 		case "":

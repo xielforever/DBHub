@@ -106,6 +106,12 @@ export interface CopilotStreamMeta {
   model: string
   history_truncated: boolean
   request_id: string
+  system_prompt: string
+  prompt_version: string
+  history_turns: number
+  context_bytes: number
+  dialect: string
+  database: string
 }
 
 export interface CopilotStreamDone {
@@ -125,7 +131,7 @@ export interface CopilotStreamHandlers {
 
 export const copilotApi = {
   status: (signal?: AbortSignal) =>
-    request.get<unknown, { configured: boolean; providers: CopilotProvider[] }>('/ai/status', {
+    request.get<unknown, { configured: boolean; providers: CopilotProvider[]; system_prompt: string; prompt_version: string }>('/ai/status', {
       signal,
       silentError: true,
     }),
