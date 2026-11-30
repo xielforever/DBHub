@@ -173,6 +173,8 @@ func (h *Handler) Completion(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusBadGateway, httpx.Envelope{Code: 50202, Message: "模型返回内容无效"})
 		return
 	}
+	// 回填本次请求编号，使响应与 GET /completions/{request_id} 一致。
+	result.RequestID = in.RequestID
 	payload, err := json.Marshal(result)
 	if err != nil {
 		h.finishQuietly(r.Context(), key, rec, RequestUnknown, "结果无法保存", http.StatusBadGateway)
