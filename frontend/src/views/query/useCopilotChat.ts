@@ -81,6 +81,19 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
     }
   }
 
+  async function loadMessages(id: string) {
+    messagesLoading.value = true
+    error.value = ''
+    try {
+      const data = await copilotApi.messages(id, { limit: 100 })
+      messages.value = data.items ?? []
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : '消息加载失败'
+    } finally {
+      messagesLoading.value = false
+    }
+  }
+
   async function openConversation(id: string) {
     if (streaming.value) stop()
     currentId.value = id
@@ -176,7 +189,16 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
       status: 'complete',
       created_at: new Date().toISOString(),
     })
-    let assistantLocalId = ''
+    let assistantLocalId = `local-assistant-${requestId}`
+    appendLocalMessage({
+      id: assistantLocalId,
+      conversation_id: currentId.value,
+      seq: Number.MAX_SAFE_INTEGER,
+      role: 'assistant',
+      content: {},
+      status: 'streaming',
+      created_at: new Date().toISOString(),
+    })
     try {
       await streamCopilotChat(
         {
@@ -191,6 +213,7 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
           handlers: {
             onMeta: meta => {
               currentId.value = meta.conversation_id
+              patchLocalMessage(assistantLocalId, { id: meta.message_id, conversation_id: meta.conversation_id })
               assistantLocalId = meta.message_id
               activeAssistantId.value = meta.message_id
               conversations.value = [
@@ -227,6 +250,7 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
                 patchLocalMessage(assistantLocalId, { id: done.message_id, conversation_id: done.conversation_id })
               }
               void loadConversations()
+              void loadMessages(done.conversation_id || currentId.value)
             },
           },
         },
