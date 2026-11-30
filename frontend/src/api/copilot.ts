@@ -35,18 +35,6 @@ export interface CopilotModelInput {
   objects: CopilotObjectSchema[]
 }
 
-export interface CopilotPreview {
-  context_id: string
-  context_hash: string
-  expires_at: string
-  mode: CopilotMode
-  dialect: string
-  provider: string
-  target: { connection_id: number; database: string }
-  model_input: CopilotModelInput
-  warnings: string[]
-}
-
 export interface CopilotCheck {
   code: string
   status: 'passed' | 'failed' | 'not_applicable'
@@ -71,16 +59,68 @@ export interface CopilotResult {
   error?: string
 }
 
-export interface CopilotPreviewPayload {
-  mode: CopilotMode
-  provider: string
+export interface CopilotConversation {
+  id: string
+  title: string
+  archived: boolean
+  last_message_at: string
+  version: number
+  created_at: string
+  updated_at: string
+  message_count: number
+}
+
+export interface CopilotMessage {
+  id: string
+  conversation_id: string
+  seq: number
+  role: 'user' | 'assistant'
+  content: Record<string, unknown>
+  status: 'streaming' | 'complete' | 'failed' | 'cancelled' | 'rejected'
+  parent_message_id?: string
+  model?: string
+  prompt_tokens?: number
+  completion_tokens?: number
+  created_at: string
+}
+
+export interface CopilotChatPayload {
+  request_id: string
+  conversation_id?: string
   connection_id: number
   database: string
-  objects: CopilotObjectRef[]
+  mode: CopilotMode
+  provider?: string
   prompt?: string
   sql?: string
   sql_source?: 'selection' | 'full'
   error_message?: string
+  objects?: CopilotObjectRef[]
+  regenerate_message_id?: string
+}
+
+export interface CopilotStreamMeta {
+  conversation_id: string
+  message_id: string
+  user_message_id: string
+  model: string
+  history_truncated: boolean
+  request_id: string
+}
+
+export interface CopilotStreamDone {
+  message_id: string
+  conversation_id: string
+  duration_ms?: number
+  history_truncated?: boolean
+}
+
+export interface CopilotStreamHandlers {
+  onMeta?: (meta: CopilotStreamMeta) => void
+  onDelta?: (text: string) => void
+  onResult?: (result: CopilotResult) => void
+  onError?: (message: string) => void
+  onDone?: (done: CopilotStreamDone) => void
 }
 
 export const copilotApi = {
@@ -89,12 +129,102 @@ export const copilotApi = {
       signal,
       silentError: true,
     }),
-  preview: (payload: CopilotPreviewPayload, signal: AbortSignal) =>
-    request.post<unknown, CopilotPreview>('/ai/sql/previews', payload, { signal, timeout: 30000 }),
-  complete: (payload: { request_id: string; context_id: string; context_hash: string }, signal: AbortSignal) =>
-    request.post<unknown, CopilotResult>('/ai/sql/completions', payload, { signal, timeout: 70000 }),
-  result: (requestId: string, signal: AbortSignal) =>
-    request.get<unknown, CopilotResult>(`/ai/sql/completions/${requestId}`, { signal, timeout: 20000 }),
+
+  conversations: (params: { archived?: boolean; q?: string; page?: number; page_size?: number }, signal?: AbortSignal) =>
+    request.get<unknown, { items: CopilotConversation[]; total: number; page: number; page_size: number }>(
+      '/ai/conversations',
+      { params, signal, silentError: true },
+    ),
+  createConversation: (title = '') => request.post<unknown, CopilotConversation>('/ai/conversations', { title }),
+  updateConversation: (id: string, payload: { version: number; title?: string; archived?: boolean }) =>
+    request.patch<unknown, CopilotConversation>(`/ai/conversations/${id}`, payload),
+  deleteConversation: (id: string) => request.delete(`/ai/conversations/${id}`),
+  messages: (id: string, params: { before_seq?: number; limit?: number } = {}, signal?: AbortSignal) =>
+    request.get<unknown, { items: CopilotMessage[] }>(`/ai/conversations/${id}/messages`, {
+      params,
+      signal,
+      silentError: true,
+    }),
+  stop: (messageId: string) => request.post<unknown, { stopped: boolean }>(`/ai/chat/${messageId}/stop`, {}),
+}
+
+/**
+ * 以 fetch 读取 SSE 流式对话。request 封装基于 axios，无法增量读取，
+ * 因此这里单独构造请求，鉴权与工作空间头由调用方传入。
+ */
+export async function streamCopilotChat(
+  payload: CopilotChatPayload,
+  options: { token: string; workspaceId: number; signal: AbortSignal; handlers: CopilotStreamHandlers },
+): Promise<void> {
+  const response = await fetch('/api/v1/ai/chat/stream', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      Authorization: `Bearer ${options.token}`,
+      'X-Access-Token': options.token,
+      'X-Workspace-ID': String(options.workspaceId),
+    },
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  })
+  if (!response.ok || !response.body) {
+    let message = '模型请求失败'
+    try {
+      const body = await response.json()
+      message = body?.message || message
+    } catch {
+      /* 非 JSON 响应保持默认文案 */
+    }
+    throw new Error(message)
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const dispatch = (block: string) => {
+    let event = 'message'
+    const dataLines: string[] = []
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) event = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+    }
+    if (!dataLines.length) return
+    let data: unknown
+    try {
+      data = JSON.parse(dataLines.join('\n'))
+    } catch {
+      return
+    }
+    switch (event) {
+      case 'meta':
+        options.handlers.onMeta?.(data as CopilotStreamMeta)
+        break
+      case 'delta':
+        options.handlers.onDelta?.((data as { text: string }).text || '')
+        break
+      case 'result':
+        options.handlers.onResult?.(data as CopilotResult)
+        break
+      case 'error':
+        options.handlers.onError?.((data as { message?: string }).message || '生成失败')
+        break
+      case 'done':
+        options.handlers.onDone?.(data as CopilotStreamDone)
+        break
+    }
+  }
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let index = buffer.indexOf('\n\n')
+    while (index >= 0) {
+      dispatch(buffer.slice(0, index))
+      buffer = buffer.slice(index + 2)
+      index = buffer.indexOf('\n\n')
+    }
+  }
+  if (buffer.trim()) dispatch(buffer)
 }
 
 /** 生成稳定的请求编号；浏览器不支持 randomUUID 时用 getRandomValues 兜底。 */
@@ -103,7 +233,6 @@ export function newRequestId(): string {
   if (cryptoApi?.randomUUID) return cryptoApi.randomUUID()
   const bytes = new Uint8Array(16)
   cryptoApi.getRandomValues(bytes)
-  // 严格索引检查下 TypedArray 元素可能是 undefined，显式取值后再写回。
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80
   const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
