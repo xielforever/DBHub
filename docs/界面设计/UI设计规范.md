@@ -1075,3 +1075,25 @@ Monaco内部原生控件是明确外观例外；数据密集网格可12px只读�
 | [设计预览](../../frontend/design-preview.html) | 复用A2真实导航、令牌与控件，不调用业务API |
 
 不新建第二套MASTER或重复正式规范。生成提示词、当前未确认高保真图、来源指纹与替换前快照保存在被忽略的.local-docs/界面设计/a2-full-design-20261028；不是运行依赖，不需要启动服务。外部分享或提交这些资产另按用户要求。
+
+## 数据库 Copilot 会话面板（#50）
+
+替代一期右侧 360px 抽屉与命令面板方案，采用「浮标 + 停靠面板」。
+
+- 收起态：工作台右下角 56px 圆形浮标（`--db-action-primary`），生成中显示脉冲点，完成未读显示角标；无 `ai.use` 不渲染。
+- 展开态：右侧 720px 停靠面板，左边缘可拖拽 560–900px，宽度存 `localStorage`；面板内为「会话列表 200px + 对话区」。
+- 会话列表：搜索、全部/归档筛选、点击切换、行内「⋯」菜单（重命名/归档/删除），重命名就地输入（回车保存、Esc 取消），删除二次确认。
+- 对话区：用户消息展示上下文 chips 与文本；助手消息依次展示模型与耗时、摘要、SQL 代码块、替换/复制/重新生成、版本切换 `‹n/m›` 与校验 chips；流式期间显示原始增量与「停止」，不提供替换。
+- Composer：上下文 chips（SQL 选区/全文、目标、最近错误、对象）、任务选择（自动/生成/解释/纠错）、输入框、发送/停止、`查看本次上下文`。
+- 响应式：≥1600px 与工作台并排；1280–1599px 浮层；<1024px 全屏 sheet。
+- 无障碍：浮标与面板可 Tab 到达，Esc 关闭并回焦；流式状态 `aria-live`；对比度与主题变量遵循 A2 数据编辑室。
+
+组件契约：
+
+| 组件 | Props | Emits |
+| --- | --- | --- |
+| `CopilotFab` | `hidden?`、`busy?`、`badge?` | `open` |
+| `CopilotPanel` | `connectionId`、`database`、`dialect`、`targetLabel`、`currentSql`、`selection`、`lastError`、`readOnly`、`width` | `close`、`insert({sql,source})` |
+| `CopilotObjectPicker` | `open`、`candidates`、`selected`、`database`、`loading`、`error`、`limit` | `toggle`、`retry`、`confirm`、`close` |
+
+验收编号：T-CP1 浮标与回焦、T-CP2 自动附加与失效、T-CP3 流式与停止、T-CP4 版本切换、T-CP5 会话管理（重命名/归档/删除/搜索）、T-CP6 无权限与无模型、T-CP7 窄屏与键盘。

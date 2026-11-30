@@ -1051,3 +1051,38 @@ foundation是兼容诊断接口；当前治理实现见下节。`foundation`保�
 提交与批准均核对当前空间基线、最新禁止记录、受益成员、许可启用状态和双方委派的目标、许可与期限上限。申请人及受益人不能复核自己的解除；批准、记录及审计原子提交，相同请求只返回原结果。数据库同时检查解除记录与已生效独立提案的精确对应，解除及原禁止历史均保留。
 
 解除只在获批期限内覆盖该记录及更早的同成员同操作禁止；到期后禁止自动恢复，后来新增的禁止立即优先。解除不重建已撤销的角色来源、不恢复冻结成员、不提高原数据身份，也不解除其他工作空间的限制。到期后再次解除必须提交新的独立提案。页面位于当前空间「角色分配 → 禁止操作与解除审批」，待复核时明确显示仍禁止，审核在「治理审批」完成。
+
+## 数据库 Copilot 会话接口（#50）
+
+认证：Bearer Token；工作空间由 `X-Workspace-ID` 指定；权限动作为 `ai.use`。
+错误码沿用平台约定：`40001` 参数错误、`40100` 未认证、`40300` 无权限、`40400` 不存在、`40900` 版本冲突、`50301` 依赖未配置。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/ai/conversations?archived=&q=&page=&page_size=` | 会话列表，返回 `{items,total,page,page_size}` |
+| POST | `/api/v1/ai/conversations` | 新建会话，body `{title?}`，返回会话对象 |
+| PATCH | `/api/v1/ai/conversations/{id}` | body `{version,title?,archived?}`；版本不一致返回 409 |
+| DELETE | `/api/v1/ai/conversations/{id}` | 软删除，返回 `{deleted:true}` |
+| GET | `/api/v1/ai/conversations/{id}/messages?before_seq=&limit=` | 消息列表（按 seq 升序） |
+| POST | `/api/v1/ai/chat/stream` | SSE 流式对话，见下 |
+| POST | `/api/v1/ai/chat/{message_id}/stop` | 停止生成，返回 `{stopped:boolean}` |
+| POST | `/api/v1/ai/sql/previews`、`/ai/sql/completions` | 一期接口，保留但标记 deprecated，前端不再调用 |
+
+### SSE 协议（`/ai/chat/stream`）
+
+请求体：`{request_id, conversation_id?, connection_id, database, mode, provider?, prompt?, sql?, sql_source?, error_message?, objects?, regenerate_message_id?}`。
+`request_id` 为 UUID；发送即代表用户确认使用当前上下文调用模型。
+
+事件序列：
+
+```
+event: meta    data: {"conversation_id","message_id","user_message_id","model","history_truncated","request_id"}
+event: delta   data: {"text":"..."}                 // 原始增量
+event: result  data: {结构化结果，含 status/sql/validation/usage}
+event: error   data: {"message":"..."}
+event: done    data: {"message_id","conversation_id","duration_ms","history_truncated"}
+```
+
+- 停止或断线：已生成内容保留，消息状态记为 `cancelled/failed`
+- 结果校验失败或模型 `rejected`：`result` 中不含可替换 SQL
+- 审计动作：`AI_ASSIST/chat`，不记录正文
