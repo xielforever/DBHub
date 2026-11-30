@@ -38,13 +38,13 @@ func TestLiveModelModes(t *testing.T) {
 		{
 			name: "explain",
 			input: ModelInput{Mode: ModeExplain, Dialect: "postgres", Database: "orders",
-				SQL: "SELECT customer_id, SUM(amount) AS total FROM public.orders GROUP BY customer_id",
+				SQL:       "SELECT customer_id, SUM(amount) AS total FROM public.orders GROUP BY customer_id",
 				SQLSource: SQLSourceFull, Objects: objects},
 		},
 		{
 			name: "fix",
 			input: ModelInput{Mode: ModeFix, Dialect: "postgres", Database: "orders",
-				SQL: "SELECT customer_id, SUM(ammount) FROM public.orders GROUP BY customer_id",
+				SQL:       "SELECT customer_id, SUM(ammount) FROM public.orders GROUP BY customer_id",
 				SQLSource: SQLSourceFull, Objects: objects,
 				ErrorMessage: `ERROR: column "ammount" does not exist`},
 		},
