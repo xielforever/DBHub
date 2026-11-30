@@ -67,5 +67,8 @@ func boundWorkspaceContext(ctx context.Context, w *Workspace) (context.Context, 
 	copy.Role = w.Role
 	copy.Capabilities = append([]string{}, w.Capabilities...)
 	copy.IAM = w.IAM
+	// 绑定后的上下文必须携带当前工作空间编号：业务处理器（如 Copilot 的
+	// ai.use 校验）以此判定请求所属空间，claims 中的该字段不接受客户端自报。
+	copy.WorkspaceID = w.ID
 	return context.WithValue(WithWorkspace(auth.WithClaims(ctx, &copy), w.ID), memberEpochKey{}, w.Version), nil
 }
