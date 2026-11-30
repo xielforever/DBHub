@@ -35,6 +35,7 @@ import (
 
 // Deps 路由装配所需的仓储与处理器依赖（接入 PostgreSQL 后非空）。
 type Deps struct {
+	AIConversations     *db.AIConversationRepository
 	IAMRoutes           []iam.RouteRule
 	IAMRouteFingerprint string
 	UserRepo            *db.UserRepository
@@ -346,10 +347,16 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 			aiapi.WithMetadata(qH),
 			aiapi.WithValidator(sqlparse.NewCopilotValidator()),
 		)
+		aiH.SetConversations(deps.AIConversations)
 		mux.Handle("GET /api/v1/ai/status", middleware.Chain(http.HandlerFunc(aiH.Status), requireAuth))
 		mux.Handle("POST /api/v1/ai/sql/previews", middleware.Chain(http.HandlerFunc(aiH.Preview), requireAuth))
 		mux.Handle("POST /api/v1/ai/sql/completions", middleware.Chain(http.HandlerFunc(aiH.Completion), requireAuth))
 		mux.Handle("GET /api/v1/ai/sql/completions/{request_id}", middleware.Chain(http.HandlerFunc(aiH.CompletionStatus), requireAuth))
+		mux.Handle(`GET /api/v1/ai/conversations`, middleware.Chain(http.HandlerFunc(aiH.ListConversations), requireAuth))
+		mux.Handle(`POST /api/v1/ai/conversations`, middleware.Chain(http.HandlerFunc(aiH.CreateConversation), requireAuth))
+		mux.Handle(`PATCH /api/v1/ai/conversations/{id}`, middleware.Chain(http.HandlerFunc(aiH.UpdateConversation), requireAuth))
+		mux.Handle(`DELETE /api/v1/ai/conversations/{id}`, middleware.Chain(http.HandlerFunc(aiH.DeleteConversation), requireAuth))
+		mux.Handle(`GET /api/v1/ai/conversations/{id}/messages`, middleware.Chain(http.HandlerFunc(aiH.ConversationMessages), requireAuth))
 		mux.Handle("GET /api/v1/query/exports", middleware.Chain(http.HandlerFunc(qH.ListExports), requireAuth))
 		mux.Handle("POST /api/v1/query/exports", middleware.Chain(http.HandlerFunc(qH.CreateExport), requireAuth))
 		mux.Handle("POST /api/v1/query/exports/{id}/review", middleware.Chain(http.HandlerFunc(qH.ReviewExport), requireAuth, requireAdmin))

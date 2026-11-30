@@ -114,6 +114,7 @@ func main() {
 			Tickets:    db.NewTicketRepository(pgPool),
 			Lineage:    db.NewLineageRepository(pgPool),
 			Snippets:   db.NewSnippetRepository(pgPool),
+			AIConversations: db.NewAIConversationRepository(pgPool),
 			Sessions:   sessions,
 			Redis:      sessionRedis, Controls: db.NewQueryControls(pgPool),
 		}

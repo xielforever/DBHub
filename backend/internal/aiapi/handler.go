@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/user/dbhub/internal/auth"
+	"github.com/user/dbhub/internal/copilot"
 	"github.com/user/dbhub/internal/httpx"
 )
 
@@ -56,6 +57,7 @@ type Handler struct {
 	requests  RequestStore
 	meta      MetadataSource
 	validator SQLValidator
+	conversations copilot.Repository
 
 	mu     sync.Mutex
 	active map[int64]bool
@@ -111,6 +113,9 @@ func validateProvider(p Provider) error {
 	}
 	return nil
 }
+
+// SetConversations 装配会话仓储；未装配时会话接口返回 503。
+func (h *Handler) SetConversations(repo copilot.Repository) { h.conversations = repo }
 
 // Configured 表示当前进程是否至少有一个可用供应方。
 func (h *Handler) Configured() bool {
