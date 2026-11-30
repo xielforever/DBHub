@@ -286,6 +286,160 @@ PC 全局数据目录以下两项沿用登录令牌、当前工作空间和 `cat
 - `/redis/value` 的 list、zset 响应补充布尔 `truncated`，基于同次有界读取的额外一项判断。响应的值最多交付 10,000 项，刚好 10,000 项时为 `false`。键已不存在、读取失败与成功截断分别显示。
 - 查询历史复用本人接口。现有历史可能只保存 SQL 前缀，实现时对截断或无法确认完整性的记录给出提示，载入不完整文本供续编时保持未执行状态，由用户检查后主动运行。
 
+<a id="copilot-50-api"></a>
+
+## 数据库 Copilot 一期（#50，详细设计待评审）
+
+本节定义一期目标协议，尚未交付。所有接口使用当前 Access Token 和明确工作空间，POST 在 Cookie 认证时继续要求 `X-DBHub-CSRF: 1`；路由动作统一为 `ai.use`，并同时满足其 `query.read`、`catalog.metadata` 依赖。业务边界、限额及校验顺序见[数据执行契约](../架构设计/数据接入与执行契约.md#copilot-50-design)。
+
+现有未登记的自由文本 `POST /ai/complete` 在一期实施时收口，不能继续以 `query.read` 绕过预览和结构化校验；实施后不再注册该路由，旧请求按不存在返回 404。`GET /ai/status` 保留但改为 `ai.use`，返回 `{configured, providers:[{id,label,model}]}`；无权限返回 403，未配置时 `configured=false`、`providers` 为空数组，不会探测或自动调用模型。`providers` 只含可展示标识，不含 `base_url`、密钥或凭据。
+
+`ai.use` 不随旧角色授予：兼容（legacy）快照没有该动作，访问这些接口返回 403；使用方必须由空间管理员在权限矩阵的角色中加入 `ai.use`（及其依赖）。预览请求通过 `provider` 选择已启用的供应方，未给出或不匹配返回 400。
+
+### 创建外发预览
+
+**POST** `/ai/sql/previews`
+
+`generate` 示例：
+
+```json
+{
+  "mode": "generate",
+  "provider": "deepseek",
+  "connection_id": 1,
+  "database": "orders",
+  "objects": [
+    { "database": "orders", "schema": "public", "table": "orders" }
+  ],
+  "prompt": "查询每个客户最近 7 天的订单金额，按金额降序排列"
+}
+```
+
+请求字段及模式约束：
+
+| 字段 | 规则 |
+| --- | --- |
+| `mode` | 必填，`generate`、`explain`、`fix` 之一 |
+| `provider` | 必填，`GET /ai/status` 返回的已启用供应方编号；服务端按该供应方的模型与端点在完成请求时调用 |
+| `connection_id`、`database` | 必填；当前本人或获准路径的目标及实际 database，服务端不采用客户端自报方言 |
+| `objects` | generate 必填 1–8 项，其他模式可省略或最多 8 项；每项完整包含 database、schema、table。MySQL schema 为空串，PostgreSQL 必须显式给出 schema |
+| `prompt` | 仅 generate 必填，1–2000 UTF-8 字节；explain／fix 省略 |
+| `sql`、`sql_source` | explain／fix 必填，SQL 最大 16000 字节；`sql_source` 为 `selection` 或 `full`，generate 省略两者 |
+| `error_message` | fix 必填，最大 4000 字节；前端绑定同标签、同目标最近一次已交付错误，其他模式省略。现有回执不保存错误正文，服务端只把它视为用户提供的不可信文本并清洗，不能把来源一致性当成审计事实 |
+
+成功 `data`：
+
+```json
+{
+  "context_id": "b49b40b09f574e5e87608392f3d65e4f",
+  "context_hash": "c9a2bd0db04d8d26f73b62f95d740b7f9f92eb1ee67bb2c64f8ce21d824f41",
+  "expires_at": "2026-11-30T03:05:00Z",
+  "mode": "generate",
+  "dialect": "postgres",
+  "provider": "deepseek",
+  "target": { "connection_id": 1, "database": "orders" },
+  "model_input": {
+    "mode": "generate",
+    "dialect": "postgres",
+    "database": "orders",
+    "prompt": "查询每个客户最近 7 天的订单金额，按金额降序排列",
+    "objects": [
+      {
+        "database": "orders",
+        "schema": "public",
+        "table": "orders",
+        "columns": [
+          { "name": "customer_id", "type": "bigint", "nullable": false },
+          { "name": "amount", "type": "numeric", "nullable": false },
+          { "name": "created_at", "type": "timestamptz", "nullable": false }
+        ]
+      }
+    ]
+  },
+  "warnings": []
+}
+```
+
+`model_input` 是实际发送给模型的用户消息，不是省略版摘要。示例只展示合成结构；真实响应可包含经授权的类型、主键、可空和已有说明，但不包含业务行、host、账号、连接串或凭据。上下文有效期 5 分钟；变化或过期后必须重新创建。单个对象元数据读取上限 10 秒，整次预览上限 20 秒；超时返回 504，不把部分对象当作完整上下文，也不自动改用其他数据库或对象。
+
+### 开始或恢复模型完成请求
+
+**POST** `/ai/sql/completions`
+
+```json
+{
+  "request_id": "a993f1c5-90a2-4e0f-b916-5c19e731ea88",
+  "context_id": "b49b40b09f574e5e87608392f3d65e4f",
+  "context_hash": "c9a2bd0db04d8d26f73b62f95d740b7f9f92eb1ee67bb2c64f8ce21d824f41"
+}
+```
+
+`request_id` 必须是非空 UUID。服务端按当前主体和空间绑定该编号与 context_hash；同内容重复提交返回原状态或结果，不同内容返回 409。该操作可能等待上游响应，但不执行任何目标 SQL。
+
+成功完成时 `data` 示例：
+
+```json
+{
+  "request_id": "a993f1c5-90a2-4e0f-b916-5c19e731ea88",
+  "request_status": "succeeded",
+  "status": "ready",
+  "mode": "generate",
+  "summary": "按客户汇总最近 7 天订单金额并降序排列。",
+  "sql": "SELECT o.customer_id, SUM(o.amount) AS total_amount FROM public.orders AS o WHERE o.created_at >= CURRENT_DATE - INTERVAL '7 days' GROUP BY o.customer_id ORDER BY total_amount DESC",
+  "assumptions": ["最近 7 天按数据库当前日期计算。"],
+  "uncertainties": ["未指定金额币种。"],
+  "references": [
+    { "database": "orders", "schema": "public", "table": "orders" }
+  ],
+  "warnings": [],
+  "validation": {
+    "dialect": "postgres",
+    "checks": [
+      { "code": "single_read_only_statement", "status": "passed" },
+      { "code": "objects_and_columns", "status": "passed" },
+      { "code": "functions", "status": "passed" }
+    ]
+  },
+  "context_hash": "c9a2bd0db04d8d26f73b62f95d740b7f9f92eb1ee67bb2c64f8ce21d824f41",
+  "model": "deployment-configured-model",
+  "usage": { "prompt_tokens": 1200, "completion_tokens": 260 }
+}
+```
+
+`explain` 成功时省略 `sql`，在 `summary` 中交付解释，并以 assumptions／uncertainties／references／warnings 表达依据和限制。`fix` 的 SQL 规则与 generate 相同。供应商未返回 token 用量时省略 `usage`，不能补造计数。
+
+当模型返回的 SQL 未通过服务端校验时，HTTP 200 的 `request_status=succeeded`、`status=rejected`，返回 summary、assumptions、uncertainties、warnings 和带失败原因的 `validation.checks`；**省略 `sql`**，前端没有插入或复制候选 SQL 的入口。`validation.checks[].status` 为 `passed`、`failed`、`not_applicable`，失败信息不能泄露未获准对象。
+
+未完成或恢复响应只包含 `request_id`、`request_status`、可展示错误及相同上下文标识。`request_status` 含义：
+
+| 状态 | 含义 |
+| --- | --- |
+| `running` | 已接受且尚未得到确定模型结果；同一编号可继续核实，不另发新请求 |
+| `succeeded` | 已取得并持久化短期响应，业务结果为 ready 或 rejected |
+| `failed` | 已取得确定的清洗后失败，未得到可用结果 |
+| `unknown` | 进程失联、租约到期或上游结果无法确认；不得自动重放，用户重新预览后可主动创建新请求 |
+
+**GET** `/ai/sql/completions/{request_id}`：只读取本人当前空间的短期状态或结果，成功响应字段同上；不调用模型。成功结果保留 15 分钟，过期或不可见返回 404。
+
+### 错误与认证边界
+
+| HTTP / code | 一期场景 |
+| --- | --- |
+| 400 / `40000` | 模式、字段、对象数量、预算、UUID 或输入组合不合法；不支持 Redis、JDBC、未知方言及不匹配对象 |
+| 401 / `40100` | 未认证或会话失效 |
+| 403 / `40300` | 缺少 `ai.use` 或其依赖、跨空间、目标／对象当前不可见、撤权或冻结 |
+| 404 / `40400` | 上下文或完成编号不存在、已过期或当前不可见；不借此枚举其他用户内容 |
+| 409 / `40900` | 上下文摘要或来源修订变化、请求编号绑定其他内容、上下文已消费 |
+| 429 / `42900` | 用户已有在途请求、实例并发或用户窗口限额；响应携带 Retry-After |
+| 499 / `49900` | 请求上下文已取消；不交付缓冲模型结果，不自动重试 |
+| 502 / `50201` | 模型上游连接失败或非 200，返回清洗后的上游状态，不回显密钥或响应正文 |
+| 502 / `50202` | 模型响应过大、JSON 无效、Schema 不符或与请求模式不一致 |
+| 503 / `50301` | 模型未配置；普通工作台继续可用 |
+| 503 / `50300` | Redis、权限或审计依赖不可用；不外发、不降级放行 |
+| 504 / `50400` | 预览元数据或模型上游超过对应期限；不自动重试 |
+
+所有完成路径均不创建 `/query/execute` 执行编号，不返回数据库业务结果行。替换编辑器后产生的实际查询与 Copilot request_id 是两套独立标识，前端不得把 AI request_id 当作 SQL 执行回执。
+
 ---
 
 ## 平台账号与工作空间管理（#43）
@@ -340,6 +494,8 @@ PC 全局数据目录以下两项沿用登录令牌、当前工作空间和 `cat
 由可靠审计登记和幂等补写，记录操作者、来源 IP、User-Agent、结果状态、耗时与 trace_id；
 请求体不落库以防泄密。返回 `{ items, total, page, page_size }`。
 `action` 取值：`LOGIN / CHANGE_PASSWORD / CREATE / UPDATE / DELETE / TEST / QUERY`。
+
+数据库 Copilot 一期设计新增 `AI_ASSIST`（尚未交付），以 `stage=preview|complete` 区分阶段；只记录本设计允许的非敏感摘要，不把 AI 请求正文或模型响应补进审计。
 
 ## 仪表盘指标（Metrics）
 

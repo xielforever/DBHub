@@ -321,6 +321,10 @@ func classify(method, path string) (action, resource, name string) {
 		return "SSO_" + strings.ToUpper(last), "AUTH", ""
 	case body == "platform/sso-bindings" && method == http.MethodPost:
 		return "SSO_BINDING_SAVE", "AUTH", ""
+	case body == "ai/sql/previews":
+		return "AI_ASSIST", "AI", "preview"
+	case body == "ai/sql/completions":
+		return "AI_ASSIST", "AI", "complete"
 	case body == "query/transaction/begin":
 		return "TRANSACTION_BEGIN", "TRANSACTION", ""
 	case body == "query/transaction/commit":

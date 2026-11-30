@@ -429,6 +429,17 @@
       "legacy_capabilities": []
     },
     {
+      "id": "ai.use",
+      "scope": "workspace",
+      "dependencies": [
+        "query.read",
+        "catalog.metadata"
+      ],
+      "state": "planned",
+      "legacy_roles": [],
+      "legacy_capabilities": []
+    },
+    {
       "id": "catalog.page",
       "scope": "workspace",
       "dependencies": [],

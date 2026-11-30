@@ -9,7 +9,7 @@ import (
 
 func TestFrozenCatalogContract(t *testing.T) {
 	c := ReadCatalog()
-	if c.Version != "DBH-UX-IAM-D1.0" || c.ActivationReady || len(c.Menus) != 11 || len(c.Capabilities) != 96 {
+	if c.Version != "DBH-UX-IAM-D1.0" || c.ActivationReady || len(c.Menus) != 11 || len(c.Capabilities) != 97 {
 		t.Fatal("catalog or activation contract changed")
 	}
 	known := map[string]Capability{}

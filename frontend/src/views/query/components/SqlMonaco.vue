@@ -138,7 +138,43 @@ onBeforeUnmount(() => {
   disposeEditor()
 })
 
-defineExpose({ getSelection, selectedLength })
+/**
+ * 用建议 SQL 替换编辑器内容。source 为 selection 时只替换当前选区，否则替换全文。
+ * 通过 executeEdits 保留撤销历史；替换后聚焦编辑器并返回是否成功。
+ */
+function applySuggestion(text: string, source: 'full' | 'selection'): boolean {
+  if (props.readOnly) return false
+  if (editor) {
+    const model = editor.getModel()
+    if (!model) return false
+    const selection = editor.getSelection()
+    if (source === 'selection') {
+      if (!selection || selection.isEmpty()) return false
+      editor.pushUndoStop()
+      editor.executeEdits('copilot', [{ range: selection, text, forceMoveMarkers: true }])
+      editor.pushUndoStop()
+    } else {
+      editor.pushUndoStop()
+      editor.executeEdits('copilot', [{ range: model.getFullModelRange(), text, forceMoveMarkers: true }])
+      editor.pushUndoStop()
+    }
+    editor.focus()
+    updateSelection()
+    return true
+  }
+  const input = textarea.value
+  if (!input) return false
+  if (source === 'selection' && input.selectionStart !== input.selectionEnd) {
+    input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end')
+    emit('update:modelValue', input.value)
+    updateSelection()
+    return true
+  }
+  emit('update:modelValue', text)
+  return true
+}
+
+defineExpose({ getSelection, selectedLength, applySuggestion })
 </script>
 
 <template>

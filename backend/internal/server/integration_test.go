@@ -734,10 +734,10 @@ func TestRealHTTPBackend(t *testing.T) {
 		if len(online["items"].([]any)) != 1 {
 			t.Fatal("presence did not use real sessions")
 		}
-		if a.call("GET", "/ai/status", a.admin, nil, 200)["configured"] != false {
-			t.Fatal("AI unexpectedly configured")
-		}
-		a.call("POST", "/ai/complete", a.admin, map[string]any{"prompt": "test"}, 503)
+		// ai.use 不随旧角色授予：兼容角色访问 AI 入口必须被拒绝，旧自由文本入口已收口。
+		a.call("GET", "/ai/status", a.admin, nil, 403)
+		a.call("POST", "/ai/complete", a.admin, map[string]any{"prompt": "test"}, 404)
+		a.call("GET", "/ai/status", a.developer, nil, 403)
 		a.call("PUT", "/query/settings", a.developer, map[string]any{"timeout_ms": 1000, "max_rows": 1, "block_unsafe_write": false}, 403)
 		a.call("PUT", "/query/settings", a.admin, map[string]any{"timeout_ms": 30000, "max_rows": 1, "block_unsafe_write": true}, 200)
 		res := a.exec(a.admin, "SELECT * FROM "+a.table, 200)

@@ -3,13 +3,18 @@ import LoadingState from '../../components/base/LoadingState.vue'
 import PageCategoryTabs from '../../components/base/PageCategoryTabs.vue'
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, useId, watch, type ComponentPublicInstance } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessageBox } from 'element-plus'
-import { CheckCircle2, ChevronDown, CircleAlert, FileCode2, LoaderCircle, MoreHorizontal, PanelBottomClose, PanelBottomOpen, PanelLeftClose, PanelLeftOpen, Play, Square, Table2 } from 'lucide-vue-next'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { CheckCircle2, ChevronDown, CircleAlert, FileCode2, LoaderCircle, MoreHorizontal, PanelBottomClose, PanelBottomOpen, PanelLeftClose, PanelLeftOpen, Play, Sparkles, Square, Table2 } from 'lucide-vue-next'
 import { workbenchApi } from '../../api/workbench'
 import { matchesScriptType, scriptTypes, workbenchScripts, type ScriptTarget, type ScriptType, type WorkbenchScript } from '../../api/workbench-scripts'
 import { useUserStore } from '../../stores/user'
 import WorkspaceCatalogPanel from '../../components/catalog/WorkspaceCatalogPanel.vue'
 import SqlMonaco from './components/SqlMonaco.vue'
+import SqlCopilotPanel from './components/SqlCopilotPanel.vue'
+import CopilotObjectPicker from './components/CopilotObjectPicker.vue'
+import { useSqlCopilot } from './useSqlCopilot'
+import { catalogApi, type CatalogObject } from '../../api/catalog'
+import type { CopilotObjectRef } from '../../api/copilot'
 import ResultGrid from './components/ResultGrid.vue'
 import { formatSql } from './formatSql'
 import { useSqlExecution, type ExecutionState } from './useSqlExecution'
@@ -197,6 +202,75 @@ const state = computed(() => {
 })
 const activityBlockedReason = computed(() => needsReview.value ? '请先核实上次执行结果' : busy.value || legacyChecking.value ? '执行、取消或核实处理中，暂不能切换目标' : confirming.value ? '请先完成执行确认' : scriptSave.value || savingScript.value ? '请先完成脚本保存' : settingsOpen.value || policiesOpen.value ? '请先关闭查询设置或访问策略' : formatting.value ? '正在格式化 SQL' : '')
 const blockedReason = computed(() => activityBlockedReason.value || (closingTab.value ? '请先完成关闭脚本操作' : ''))
+
+// ---------- 数据库 Copilot（一期） ----------
+const copilotAvailable = computed(() => !!userStore.workspaceId && userStore.can('ai.use'))
+const copilotOpen = ref(false)
+const copilotPickerOpen = ref(false)
+const copilotCandidates = shallowRef<CatalogObject[]>([])
+const copilotCandidatesLoading = ref(false)
+const copilotCandidatesError = ref('')
+let copilotCandidateRequest: AbortController | undefined
+const copilot = useSqlCopilot({
+  target: () => connectionId.value && database.value ? { connectionId: connectionId.value, database: database.value } : null,
+  dialect: () => sqlDialect.value,
+  sql: () => sql.value,
+  selection: () => editor.value?.getSelection() ?? '',
+  lastError: () => state.value.status === 'error' ? state.value.error : '',
+  onInsert: (text, source) => editor.value?.applySuggestion(text, source) ?? false,
+})
+const {
+  phase: copilotPhase, mode: copilotMode, prompt: copilotPrompt, objects: copilotObjects,
+  providers: copilotProviders, provider: copilotProvider, configured: copilotConfigured,
+  statusLoading: copilotStatusLoading, preview: copilotPreview, result: copilotResult,
+  error: copilotError, blockedReason: copilotBlockedReason, selecting: copilotSelecting,
+  sqlSource: copilotSqlSource,
+} = copilot
+
+function toggleCopilot() {
+  if (!copilotAvailable.value) return
+  copilotOpen.value = !copilotOpen.value
+  if (copilotOpen.value) void copilot.loadStatus()
+}
+function openCopilotPicker() {
+  copilotPickerOpen.value = true
+  void loadCopilotCandidates()
+}
+async function loadCopilotCandidates() {
+  if (!connectionId.value || !database.value) return
+  copilotCandidateRequest?.abort()
+  const request = copilotCandidateRequest = new AbortController()
+  copilotCandidatesLoading.value = true
+  copilotCandidatesError.value = ''
+  try {
+    const data = await catalogApi.objects(connectionId.value, database.value, request.signal)
+    if (request.signal.aborted) return
+    copilotCandidates.value = data.items ?? []
+  } catch (cause) {
+    if (request.signal.aborted) return
+    copilotCandidatesError.value = cause instanceof Error ? cause.message : '对象读取失败'
+  } finally {
+    if (!request.signal.aborted) copilotCandidatesLoading.value = false
+  }
+}
+function toggleCopilotObject(ref: CopilotObjectRef) {
+  const key = `${ref.database}|${ref.schema}|${ref.table}`
+  const current = copilot.objects.value
+  const exists = current.some(item => `${item.database}|${item.schema}|${item.table}` === key)
+  copilot.setObjects(exists ? current.filter(item => `${item.database}|${item.schema}|${item.table}` !== key) : [...current, ref])
+}
+function confirmCopilotObjects() {
+  copilotPickerOpen.value = false
+  copilotCandidateRequest?.abort()
+}
+function insertCopilotSuggestion() {
+  if (!copilot.insert()) return
+  ElMessage.success('已替换编辑器内容，请审阅后再运行')
+}
+onBeforeUnmount(() => {
+  copilotCandidateRequest?.abort()
+  copilot.dispose()
+})
 const runButton = ref<HTMLButtonElement>()
 const cancelButton = ref<HTMLButtonElement>()
 const resultCancelButton = ref<HTMLButtonElement>()
@@ -836,6 +910,10 @@ onBeforeUnmount(() => {
         <button v-if="desktop && !activeScript?.read_only" type="button" class="ghost-button ui-control-target text-xs"
           aria-label="保存脚本" aria-keyshortcuts="Control+S Meta+S" :disabled="!canSaveScript"
           :aria-busy="savingScript" @click="saveScript()">{{ savingScript ? '保存中…' : '保存' }}</button>
+        <button v-if="copilotAvailable && !activeScript?.read_only" type="button" class="ghost-button ui-control-target flex items-center gap-1.5 text-xs"
+          :aria-pressed="copilotOpen" aria-controls="copilot-panel" @click="toggleCopilot">
+          <Sparkles :size="14" aria-hidden="true" /> AI 辅助
+        </button>
         <button
           v-if="busy && state.status !== 'checking'"
           ref="cancelButton"
@@ -1002,6 +1080,23 @@ onBeforeUnmount(() => {
     </div>
     <ScriptTargetDialog v-if="scriptTargetOpen && scriptType" :tab-key="activeTab.key" :script-type="scriptType" :default-target="scriptDefaultTarget" :actual="target"
       :apply="applyScriptSelection" @close="scriptTargetOpen = false" />
+    <div v-if="copilotOpen && copilotAvailable" id="copilot-panel"
+      class="fixed inset-0 z-40 w-full lg:inset-y-0 lg:left-auto lg:right-0 lg:w-[360px]">
+      <SqlCopilotPanel
+        :phase="copilotPhase" :mode="copilotMode" :prompt="copilotPrompt" :objects="copilotObjects"
+        :providers="copilotProviders" :provider="copilotProvider" :configured="copilotConfigured"
+        :status-loading="copilotStatusLoading" :preview="copilotPreview" :result="copilotResult"
+        :error="copilotError" :blocked-reason="copilotBlockedReason" :read-only="!!activeScript?.read_only"
+        :selecting="copilotSelecting" :target-label="targetLabel" :sql-source="copilotSqlSource"
+        @update:mode="copilot.setMode" @update:prompt="copilot.setPrompt" @update:provider="copilot.setProvider"
+        @pick-objects="openCopilotPicker" @request-preview="copilot.requestPreview" @confirm="copilot.confirm"
+        @check="copilot.checkExisting" @insert="insertCopilotSuggestion" @copy="copilot.copy()"
+        @close="copilotOpen = false" @reset="copilot.resetResult" @retry-preview="copilot.resetResult" />
+    </div>
+    <CopilotObjectPicker :open="copilotPickerOpen" :candidates="copilotCandidates" :selected="copilotObjects"
+      :database="database" :loading="copilotCandidatesLoading" :error="copilotCandidatesError" :limit="8"
+      @toggle="toggleCopilotObject" @retry="loadCopilotCandidates" @confirm="confirmCopilotObjects"
+      @close="confirmCopilotObjects" />
     </div>
     <ScriptSaveDialog v-if="scriptSave" :initial-name="scriptSave.initialName" :initial-folder-id="scriptSave.initialFolderId"
       :save="scriptSave.save" @close="closeScriptSave" />

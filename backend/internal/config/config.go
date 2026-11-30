@@ -60,19 +60,19 @@ type Config struct {
 	LoginRedisTimeout             time.Duration
 	ConnectionCheckPersistTimeout time.Duration
 	// RedisURL Redis 缓存 DSN
-	RedisURL                  string
-	CORSOrigins               []string
-	AIBaseURL, AIKey, AIModel string
-	JDBCURL, JDBCToken        string
-	AuditDir                  string
-	AuditMaxPending           int
-	LoginMaxAttempts          int
-	LoginIPMaxAttempts        int
-	LoginWindow               time.Duration
-	TrustedProxyCIDRs         []netip.Prefix
-	Operations                OperationsConfig
-	OIDC                      OIDCConfig
-	NotificationWebhook       NotificationWebhookConfig
+	RedisURL            string
+	CORSOrigins         []string
+	AIProviders         []AIProvider
+	JDBCURL, JDBCToken  string
+	AuditDir            string
+	AuditMaxPending     int
+	LoginMaxAttempts    int
+	LoginIPMaxAttempts  int
+	LoginWindow         time.Duration
+	TrustedProxyCIDRs   []netip.Prefix
+	Operations          OperationsConfig
+	OIDC                OIDCConfig
+	NotificationWebhook NotificationWebhookConfig
 }
 
 type OperationsConfig struct {
@@ -107,7 +107,6 @@ func Load() (*Config, error) {
 		RedisURL:                      os.Getenv("REDIS_URL"),
 		AuditDir:                      getenv("DBHUB_AUDIT_DIR", ".dbhub/audit"),
 		AuditMaxPending:               getenvInt("DBHUB_AUDIT_MAX_PENDING", 10000),
-		AIBaseURL:                     getenv("DBHUB_AI_BASE_URL", "https://api.openai.com/v1"), AIKey: os.Getenv("DBHUB_AI_API_KEY"), AIModel: getenv("DBHUB_AI_MODEL", "gpt-4.1-mini"),
 		Admin: AdminConfig{
 			Username: getenv("APP_ADMIN_USERNAME", "admin"),
 			Password: getenv("APP_ADMIN_PASSWORD", "admin123"),
@@ -293,6 +292,11 @@ func Load() (*Config, error) {
 	if err := ValidateNotificationWebhook(cfg.NotificationWebhook, !cfg.IsProduction()); err != nil {
 		return nil, err
 	}
+	providers, err := LoadAIProviders()
+	if err != nil {
+		return nil, err
+	}
+	cfg.AIProviders = providers
 	return cfg, nil
 }
 

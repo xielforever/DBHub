@@ -263,10 +263,18 @@
       "known": true
     },
     {
+      "pattern": "GET /api/v1/ai/sql/completions/{request_id}",
+      "scope": "workspace",
+      "any": [
+        "ai.use"
+      ],
+      "known": true
+    },
+    {
       "pattern": "GET /api/v1/ai/status",
       "scope": "workspace",
       "any": [
-        "query.read"
+        "ai.use"
       ],
       "known": true
     },
@@ -1742,10 +1750,18 @@
       "known": true
     },
     {
-      "pattern": "POST /api/v1/ai/complete",
+      "pattern": "POST /api/v1/ai/sql/previews",
       "scope": "workspace",
       "any": [
-        "query.read"
+        "ai.use"
+      ],
+      "known": true
+    },
+    {
+      "pattern": "POST /api/v1/ai/sql/completions",
+      "scope": "workspace",
+      "any": [
+        "ai.use"
       ],
       "known": true
     },

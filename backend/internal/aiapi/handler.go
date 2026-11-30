@@ -1,14 +1,20 @@
-// Package aiapi forwards explicit user requests to an OpenAI-compatible HTTPS API.
+// Package aiapi 处理数据库 Copilot 的模型调用边界。
+//
+// 该包只负责：读取已启用的模型供应方、把用户的显式请求转发到 OpenAI 兼容
+// HTTPS 接口、校验并清洗模型返回。它不打开目标数据库、不执行 SQL，也不保存
+// 长期会话；目标库读取由 queryapi 的授权元数据适配器完成。
 package aiapi
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -17,90 +23,241 @@ import (
 	"github.com/user/dbhub/internal/httpx"
 )
 
+// ActionUse 是数据库 Copilot 的独立动作。它依赖 query.read 与
+// catalog.metadata，但不会因为持有旧角色而被自动授予。
+const ActionUse = "ai.use"
+
+const (
+	// MaxResponseBytes 限制模型响应体积，超过视为无效输出。
+	MaxResponseBytes = 1 << 20
+	// upstreamTimeout 是单次模型调用的总时限。
+	upstreamTimeout = 60 * time.Second
+	// maxTokens 限制模型输出长度，与设计契约一致。
+	maxTokens = 2000
+)
+
+var providerIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// Provider 一个已启用的模型供应方。APIKey 不进入任何响应或日志。
+type Provider struct {
+	ID      string
+	Label   string
+	BaseURL string
+	Model   string
+	APIKey  string
+}
+
+// Handler 持有当前进程的模型供应方、短期上下文、请求防重与授权元数据依赖。
 type Handler struct {
-	BaseURL, APIKey, Model string
-	Client                 *http.Client
-	mu                     sync.Mutex
-	active                 map[int64]bool
+	providers []Provider
+	byID      map[string]Provider
+	client    *http.Client
+	store     ContextStore
+	requests  RequestStore
+	meta      MetadataSource
+	validator SQLValidator
+
+	mu     sync.Mutex
+	active map[int64]bool
 }
 
-func New(base, key, model string) *Handler {
-	return &Handler{BaseURL: strings.TrimRight(base, "/"), APIKey: key, Model: model, Client: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, active: map[int64]bool{}}
-}
-func (h *Handler) configured() bool {
-	u, e := url.Parse(h.BaseURL)
-	return e == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && h.APIKey != "" && h.Model != ""
-}
-func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
-	httpx.OK(w, map[string]any{"configured": h.configured(), "model": h.Model})
+// Option 可选装配项，保持默认构造的兼容性。
+type Option func(*Handler)
+
+// WithContextStore 装配外发预览的短期上下文存储。
+func WithContextStore(store ContextStore) Option {
+	return func(h *Handler) { h.store = store }
 }
 
-type Input struct {
-	Prompt  string   `json:"prompt"`
-	SQL     string   `json:"sql"`
-	Dialect string   `json:"dialect"`
-	Tables  []string `json:"tables"`
-	Mode    string   `json:"mode"`
-	Explain string   `json:"explain"`
+// WithMetadata 装配授权元数据适配器；未装配时预览返回 503。
+func WithMetadata(meta MetadataSource) Option {
+	return func(h *Handler) { h.meta = meta }
 }
 
-func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
-	if !h.configured() {
-		httpx.JSON(w, 503, httpx.Envelope{Code: 50301, Message: "模型服务尚未配置，请在云环境设置 AI 服务后重试"})
-		return
+// New 构造处理器。非法供应方被跳过，不会以残缺配置尝试外发。
+func New(providers []Provider, opts ...Option) *Handler {
+	h := &Handler{
+		byID:   map[string]Provider{},
+		active: map[int64]bool{},
+		client: &http.Client{
+			Timeout: upstreamTimeout,
+			// 模型接口不应重定向；跟随重定向会把凭据带到非预期主机。
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
-	var in Input
-	if e := httpx.DecodeJSON(w, r, &in); e != nil {
-		httpx.Fail(w, e)
-		return
+	for _, opt := range opts {
+		opt(h)
 	}
-	if len(in.Prompt)+len(in.SQL)+len(in.Explain) > 24000 || len(in.Tables) > 100 || strings.TrimSpace(in.Prompt) == "" {
-		httpx.Fail(w, httpx.BadRequest("请输入问题（总上下文不超过 24000 字节）"))
-		return
+	for _, p := range providers {
+		if err := validateProvider(p); err != nil {
+			continue
+		}
+		h.providers = append(h.providers, p)
+		h.byID[p.ID] = p
 	}
+	return h
+}
+
+func validateProvider(p Provider) error {
+	if !providerIDPattern.MatchString(p.ID) {
+		return errors.New("invalid provider id")
+	}
+	if p.Model == "" || p.APIKey == "" {
+		return errors.New("incomplete provider")
+	}
+	u, err := url.Parse(p.BaseURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("invalid provider endpoint")
+	}
+	return nil
+}
+
+// Configured 表示当前进程是否至少有一个可用供应方。
+func (h *Handler) Configured() bool {
+	return len(h.providers) > 0
+}
+
+// Options 返回可展示的供应方描述，不含凭据。
+func (h *Handler) Options() []map[string]string {
+	out := make([]map[string]string, 0, len(h.providers))
+	for _, p := range h.providers {
+		out = append(out, map[string]string{"id": p.ID, "label": p.Label, "model": p.Model})
+	}
+	return out
+}
+
+// Provider 按编号读取供应方；不存在时返回 false。
+func (h *Handler) Provider(id string) (Provider, bool) {
+	p, ok := h.byID[id]
+	return p, ok
+}
+
+// authorize 统一执行 ai.use 检查。legacy 快照没有该动作，必须由空间管理员
+// 通过权限矩阵显式授予，避免旧角色被动获得新增能力。
+func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) bool {
 	c, _ := auth.ClaimsFromContext(r.Context())
-	h.mu.Lock()
-	if h.active[c.Subject] {
-		h.mu.Unlock()
-		httpx.Fail(w, httpx.New(42900, "已有 AI 请求执行中", nil))
-		return
+	if c == nil || c.Subject <= 0 {
+		httpx.Fail(w, httpx.Unauthorized("请先登录"))
+		return false
 	}
-	h.active[c.Subject] = true
-	h.mu.Unlock()
-	defer func() { h.mu.Lock(); delete(h.active, c.Subject); h.mu.Unlock() }()
-	answer, e := h.generate(r.Context(), in)
-	if e != nil {
-		httpx.JSON(w, 502, httpx.Envelope{Code: 50201, Message: e.Error()})
-		return
+	if !auth.HasAction(c, ActionUse) {
+		httpx.Fail(w, httpx.Forbidden("当前工作空间尚未授予 AI 辅助权限（ai.use）"))
+		return false
 	}
-	httpx.OK(w, map[string]string{"content": answer, "model": h.Model})
+	return true
 }
-func (h *Handler) generate(ctx context.Context, in Input) (string, error) {
-	contextJSON, _ := json.Marshal(in)
-	body, _ := json.Marshal(map[string]any{"model": h.Model, "stream": false, "max_tokens": 2000, "messages": []map[string]string{{"role": "system", "content": "你是 SQL 助手。使用简体中文，仅依据用户提交的数据库类型、SQL、表名和 EXPLAIN 提供建议。未知信息应说明；不得编造执行耗时或优化收益。SQL 放入 sql 代码块。所有输出仅供用户审阅，不会自动执行。"}, {"role": "user", "content": string(contextJSON)}}})
-	req, e := http.NewRequestWithContext(ctx, http.MethodPost, h.BaseURL+"/chat/completions", bytes.NewReader(body))
-	if e != nil {
-		return "", fmt.Errorf("模型请求构造失败")
+
+// Status GET /api/v1/ai/status
+func (h *Handler) Status(w http.ResponseWriter, r *http.Request) {
+	if !h.authorize(w, r) {
+		return
+	}
+	httpx.OK(w, map[string]any{"configured": h.Configured(), "providers": h.Options()})
+}
+
+// chatRequest 是 OpenAI 兼容请求体的最小投影。
+type chatRequest struct {
+	Model          string            `json:"model"`
+	Messages       []chatMessage     `json:"messages"`
+	Temperature    float64           `json:"temperature"`
+	MaxTokens      int               `json:"max_tokens"`
+	Stream         bool              `json:"stream"`
+	ResponseFormat map[string]string `json:"response_format,omitempty"`
+}
+
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type chatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	} `json:"usage"`
+}
+
+// Completion 是模型返回的已校验投影。
+type Completion struct {
+	Content      string
+	PromptTokens int
+	OutputTokens int
+}
+
+// ErrUpstream 表示模型服务连接失败或返回非 200。
+var ErrUpstream = errors.New("模型服务不可用")
+
+// ErrOutput 表示模型响应无效、超限或不是约定结构。
+var ErrOutput = errors.New("模型响应无效")
+
+// Complete 发送一次结构化输出请求。调用方必须已完成权限、上下文和外发预览
+// 核对；本方法不接触目标数据库，也不保存结果。
+func (h *Handler) Complete(ctx context.Context, providerID, systemPrompt, userMessage string) (Completion, error) {
+	p, ok := h.byID[providerID]
+	if !ok {
+		return Completion{}, fmt.Errorf("%w: 未知供应方", ErrUpstream)
+	}
+	body, err := json.Marshal(chatRequest{
+		Model:     p.Model,
+		Messages:  []chatMessage{{Role: "system", Content: systemPrompt}, {Role: "user", Content: userMessage}},
+		MaxTokens: maxTokens,
+		Stream:    false,
+		// 结构化输出：拒绝时上游返回 4xx 而不是自由文本。
+		ResponseFormat: map[string]string{"type": "json_object"},
+	})
+	if err != nil {
+		return Completion{}, fmt.Errorf("%w: 请求构造失败", ErrOutput)
+	}
+	endpoint := strings.TrimRight(p.BaseURL, "/") + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return Completion{}, fmt.Errorf("%w: 请求构造失败", ErrOutput)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+h.APIKey)
-	res, e := h.Client.Do(req)
-	if e != nil {
-		return "", fmt.Errorf("模型服务连接失败或超时")
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+
+	res, err := h.client.Do(req)
+	if err != nil {
+		// 不回显上游错误正文或地址，避免泄露内部端点与凭据。
+		return Completion{}, fmt.Errorf("%w: %s", ErrUpstream, upstreamReason(err))
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return "", fmt.Errorf("模型服务返回 HTTP %d，请检查服务配置", res.StatusCode)
+	if res.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		return Completion{}, fmt.Errorf("%w: 上游返回 HTTP %d", ErrUpstream, res.StatusCode)
 	}
-	var out struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
+	var out chatResponse
+	decoder := json.NewDecoder(io.LimitReader(res.Body, MaxResponseBytes))
+	if err := decoder.Decode(&out); err != nil {
+		return Completion{}, fmt.Errorf("%w: 无法解析响应", ErrOutput)
 	}
-	if e = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out); e != nil || len(out.Choices) == 0 || strings.TrimSpace(out.Choices[0].Message.Content) == "" {
-		return "", fmt.Errorf("模型服务返回内容无效")
+	if len(out.Choices) == 0 || strings.TrimSpace(out.Choices[0].Message.Content) == "" {
+		return Completion{}, fmt.Errorf("%w: 返回内容为空", ErrOutput)
 	}
-	return out.Choices[0].Message.Content, nil
+	completion := Completion{Content: out.Choices[0].Message.Content}
+	if out.Usage != nil {
+		completion.PromptTokens = out.Usage.PromptTokens
+		completion.OutputTokens = out.Usage.CompletionTokens
+	}
+	return completion, nil
+}
+
+// upstreamReason 把上游错误归类为可展示的固定文案，不含地址、正文或凭据。
+func upstreamReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "模型请求超时"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "模型请求已取消"
+	}
+	var netErr interface{ Timeout() bool }
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "模型请求超时"
+	}
+	return "模型服务连接失败"
 }

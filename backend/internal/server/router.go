@@ -29,6 +29,7 @@ import (
 	"github.com/user/dbhub/internal/queryapi"
 	"github.com/user/dbhub/internal/reportapi"
 	"github.com/user/dbhub/internal/snippetapi"
+	"github.com/user/dbhub/internal/sqlparse"
 	"github.com/user/dbhub/internal/ticketapi"
 )
 
@@ -339,9 +340,16 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 			mux.Handle("DELETE /api/v1/query/scripts/{id}/readers/{user_id}", middleware.Chain(http.HandlerFunc(scriptH.Revoke), requireAuth))
 		}
 		mux.Handle("GET /api/v1/metrics/query", middleware.Chain(http.HandlerFunc(qH.QueryMetrics), requireAuth, requireAdmin, platformOnly))
-		aiH := aiapi.New(cfg.AIBaseURL, cfg.AIKey, cfg.AIModel)
+		aiH := aiapi.New(aiProviders(cfg),
+			aiapi.WithContextStore(aiapi.NewRedisContextStore(deps.Redis)),
+			aiapi.WithRequestStore(aiapi.NewRedisRequestStore(deps.Redis)),
+			aiapi.WithMetadata(qH),
+			aiapi.WithValidator(sqlparse.NewCopilotValidator()),
+		)
 		mux.Handle("GET /api/v1/ai/status", middleware.Chain(http.HandlerFunc(aiH.Status), requireAuth))
-		mux.Handle("POST /api/v1/ai/complete", middleware.Chain(http.HandlerFunc(aiH.Complete), requireAuth))
+		mux.Handle("POST /api/v1/ai/sql/previews", middleware.Chain(http.HandlerFunc(aiH.Preview), requireAuth))
+		mux.Handle("POST /api/v1/ai/sql/completions", middleware.Chain(http.HandlerFunc(aiH.Completion), requireAuth))
+		mux.Handle("GET /api/v1/ai/sql/completions/{request_id}", middleware.Chain(http.HandlerFunc(aiH.CompletionStatus), requireAuth))
 		mux.Handle("GET /api/v1/query/exports", middleware.Chain(http.HandlerFunc(qH.ListExports), requireAuth))
 		mux.Handle("POST /api/v1/query/exports", middleware.Chain(http.HandlerFunc(qH.CreateExport), requireAuth))
 		mux.Handle("POST /api/v1/query/exports/{id}/review", middleware.Chain(http.HandlerFunc(qH.ReviewExport), requireAuth, requireAdmin))
@@ -642,4 +650,13 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 		middleware.Recoverer(log),
 		middleware.CORS(allowedOrigins),
 	))
+}
+
+// aiProviders 把校验后的配置投影为模型客户端可用的供应方列表。
+func aiProviders(cfg *config.Config) []aiapi.Provider {
+	out := make([]aiapi.Provider, 0, len(cfg.AIProviders))
+	for _, p := range cfg.AIProviders {
+		out = append(out, aiapi.Provider{ID: p.ID, Label: p.Label, BaseURL: p.BaseURL, Model: p.Model, APIKey: p.APIKey})
+	}
+	return out
 }
