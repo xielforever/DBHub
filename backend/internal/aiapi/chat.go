@@ -137,7 +137,15 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 		if (plan.Intent == agent.IntentCreateSQL || plan.Intent == agent.IntentOptimize) &&
 			len(in.Objects) == 0 && h.searcher != nil {
 			keyword := autoKeyword(in.Prompt, in.SQL)
-			if refs, searchErr := h.searcher.SearchTables(r, in.ConnectionID, in.Database, keyword, 8); searchErr == nil && len(refs) > 0 {
+			refs, searchErr := h.searcher.SearchTables(r, in.ConnectionID, in.Database, keyword, 8)
+			// 有界 ReAct 第二步：关键词无匹配时退化为列出当前库前 8 个表。
+			if (searchErr != nil || len(refs) == 0) && keyword != "" {
+				refs, searchErr = h.searcher.SearchTables(r, in.ConnectionID, in.Database, "", 8)
+				if searchErr == nil && len(refs) > 0 {
+					steps = append(steps, stepEvent{Stage: "tool_call", Label: "关键词无匹配，改为列出前 " + strconv.Itoa(len(refs)) + " 个表"})
+				}
+			}
+			if searchErr == nil && len(refs) > 0 {
 				in.Objects = refs
 				steps = append(steps, stepEvent{Stage: "tool_call", Label: "自动补齐 " + strconv.Itoa(len(refs)) + " 个表"})
 			}
