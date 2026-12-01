@@ -12,6 +12,7 @@ import request from '../../utils/request'
 import SSOSettings from '../settings/SSOSettings.vue'
 import OperationsSettings from '../settings/OperationsSettings.vue'
 import PlatformAccountsView from './PlatformAccountsView.vue'
+import PlatformAIProvidersView from './PlatformAIProvidersView.vue'
 import PlatformRolePermissionsView from './PlatformRolePermissionsView.vue'
 import PlatformWorkspaceMenusView from './PlatformWorkspaceMenusView.vue'
 
@@ -22,6 +23,7 @@ const categories = [
   { id: 'accounts', name: '用户账号' },
   { id: 'identity', name: '登录来源' },
   { id: 'role-permissions', name: '角色权限' },
+  { id: 'ai-providers', name: 'AI 模型' },
   { id: 'workspace-menus', name: '工作空间菜单' },
   { id: 'operations', name: '运行配置' },
 ]
@@ -83,6 +85,7 @@ onScopeDispose(() => currentRead?.abort())
       <PlatformAccountsView v-if="category?.id === 'accounts'" v-model="accountQuery" @verify-access="checkAccess" />
       <SSOSettings v-else-if="category?.id === 'identity'" />
       <PlatformRolePermissionsView v-else-if="category?.id === 'role-permissions'" />
+      <PlatformAIProvidersView v-else-if="category?.id === 'ai-providers'" />
       <PlatformWorkspaceMenusView v-else-if="category?.id === 'workspace-menus'" />
       <OperationsSettings v-else-if="category?.id === 'operations'" />
       <template #unavailable><PageState title="此平台分类不可用" description="请选择上方可用分类。" /></template>
