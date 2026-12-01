@@ -101,22 +101,23 @@ func main() {
 		}
 		users = userRepo
 		deps = &server.Deps{
-			UserRepo:   userRepo,
-			Conns:      db.NewConnectionRepository(pgPool, cipher),
-			Tunnels:    db.NewTunnelRepository(pgPool, cipher),
-			Proxies:    db.NewProxyRepository(pgPool, cipher),
-			History:    db.NewHistoryRepository(pgPool),
-			Audit:      db.NewAuditRepository(pgPool),
-			Meta:       db.NewMetadataRepository(pgPool),
-			Reports:    db.NewReportRepository(pgPool),
-			Dashboards: db.NewDashboardRepository(pgPool),
-			Shares:     db.NewShareRepository(pgPool),
-			Tickets:    db.NewTicketRepository(pgPool),
-			Lineage:    db.NewLineageRepository(pgPool),
-			Snippets:   db.NewSnippetRepository(pgPool),
+			UserRepo:        userRepo,
+			Conns:           db.NewConnectionRepository(pgPool, cipher),
+			Tunnels:         db.NewTunnelRepository(pgPool, cipher),
+			Proxies:         db.NewProxyRepository(pgPool, cipher),
+			History:         db.NewHistoryRepository(pgPool),
+			Audit:           db.NewAuditRepository(pgPool),
+			Meta:            db.NewMetadataRepository(pgPool),
+			Reports:         db.NewReportRepository(pgPool),
+			Dashboards:      db.NewDashboardRepository(pgPool),
+			Shares:          db.NewShareRepository(pgPool),
+			Tickets:         db.NewTicketRepository(pgPool),
+			Lineage:         db.NewLineageRepository(pgPool),
+			Snippets:        db.NewSnippetRepository(pgPool),
 			AIConversations: db.NewAIConversationRepository(pgPool),
-			Sessions:   sessions,
-			Redis:      sessionRedis, Controls: db.NewQueryControls(pgPool),
+			AIProviders:     db.NewAIProviderRepository(pgPool, cipher),
+			Sessions:        sessions,
+			Redis:           sessionRedis, Controls: db.NewQueryControls(pgPool),
 		}
 		log.Info("已接入 PostgreSQL 元数据库")
 		deps.AuditJournal, err = auditlog.Open(cfg.AuditDir, cfg.AuditMaxPending, deps.Audit, log)

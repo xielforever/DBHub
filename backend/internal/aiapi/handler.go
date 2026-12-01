@@ -46,18 +46,28 @@ type Provider struct {
 	BaseURL string
 	Model   string
 	APIKey  string
+
+	// 平台级能力配置；EnvManaged 表示来自环境变量、仅可读。
+	TimeoutSeconds int
+	MaxTokens      int
+	SupportsJSON   bool
+	SupportsStream bool
+	SupportsTools  bool
+	EnvManaged     bool
 }
 
 // Handler 持有当前进程的模型供应方、短期上下文、请求防重与授权元数据依赖。
 type Handler struct {
 	providers     []Provider
 	byID          map[string]Provider
+	registry      *Registry
 	client        *http.Client
 	store         ContextStore
 	requests      RequestStore
 	meta          MetadataSource
 	validator     SQLValidator
 	conversations copilot.Repository
+	feedback      FeedbackStore
 
 	mu     sync.Mutex
 	active map[int64]bool
@@ -95,16 +105,44 @@ func New(providers []Provider, opts ...Option) *Handler {
 		opt(h)
 	}
 	for _, p := range providers {
+		p = normalizeProvider(p)
+		p.EnvManaged = true
 		if err := validateProvider(p); err != nil {
 			continue
 		}
 		h.providers = append(h.providers, p)
 		h.byID[p.ID] = p
 	}
+	h.registry = NewRegistry(h.providers, nil)
 	return h
 }
 
+// SetRegistry 装配动态供应方注册表；未装配时仅使用构造时的静态列表。
+func (h *Handler) SetRegistry(registry *Registry) {
+	if registry == nil {
+		return
+	}
+	h.registry = registry
+}
+
+// normalizeProvider 为可选能力字段补默认值。
+func normalizeProvider(p Provider) Provider {
+	if p.TimeoutSeconds == 0 {
+		p.TimeoutSeconds = 60
+	}
+	if p.MaxTokens == 0 {
+		p.MaxTokens = 2000
+	}
+	return p
+}
+
 func validateProvider(p Provider) error {
+	if p.TimeoutSeconds < 10 || p.TimeoutSeconds > 120 {
+		return errors.New("invalid provider timeout")
+	}
+	if p.MaxTokens < 256 || p.MaxTokens > 8192 {
+		return errors.New("invalid provider max tokens")
+	}
 	if !providerIDPattern.MatchString(p.ID) {
 		return errors.New("invalid provider id")
 	}
@@ -123,13 +161,20 @@ func (h *Handler) SetConversations(repo copilot.Repository) { h.conversations = 
 
 // Configured 表示当前进程是否至少有一个可用供应方。
 func (h *Handler) Configured() bool {
+	if h.registry != nil {
+		return len(h.registry.List()) > 0
+	}
 	return len(h.providers) > 0
 }
 
 // Options 返回可展示的供应方描述，不含凭据。
 func (h *Handler) Options() []map[string]string {
-	out := make([]map[string]string, 0, len(h.providers))
-	for _, p := range h.providers {
+	providers := h.providers
+	if h.registry != nil {
+		providers = h.registry.List()
+	}
+	out := make([]map[string]string, 0, len(providers))
+	for _, p := range providers {
 		out = append(out, map[string]string{"id": p.ID, "label": p.Label, "model": p.Model})
 	}
 	return out
@@ -137,6 +182,9 @@ func (h *Handler) Options() []map[string]string {
 
 // Provider 按编号读取供应方；不存在时返回 false。
 func (h *Handler) Provider(id string) (Provider, bool) {
+	if h.registry != nil {
+		return h.registry.Resolve(id)
+	}
 	p, ok := h.byID[id]
 	return p, ok
 }

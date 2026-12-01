@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 
@@ -36,6 +37,7 @@ import (
 // Deps 路由装配所需的仓储与处理器依赖（接入 PostgreSQL 后非空）。
 type Deps struct {
 	AIConversations     *db.AIConversationRepository
+	AIProviders         *db.AIProviderRepository
 	IAMRoutes           []iam.RouteRule
 	IAMRouteFingerprint string
 	UserRepo            *db.UserRepository
@@ -194,6 +196,7 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 		mux.Handle("PUT /api/v1/user-groups/{id}", middleware.Chain(http.HandlerFunc(adminH.SaveGroup), requireAuth, requireAdmin))
 		mux.Handle("DELETE /api/v1/user-groups/{id}", middleware.Chain(http.HandlerFunc(adminH.DeleteGroup), requireAuth, requireAdmin))
 
+		aiRegistry := aiProviderRegistry(cfg, deps.AIProviders, log)
 		// 审计日志（仅 admin）
 		auditH := adminapi.NewAuditHandler(deps.Audit, deps.AuditJournal)
 		platformOnly := func(next http.Handler) http.Handler {
@@ -212,6 +215,15 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 			middleware.Chain(http.HandlerFunc(auditH.AuditLogs), requireAuth, auditRead))
 
 		mux.Handle("GET /api/v1/audit-logs/delivery", middleware.Chain(http.HandlerFunc(auditH.Delivery), requireAuth, requireAdmin, platformOnly))
+
+		if deps.AIProviders != nil {
+			aiAdminH := adminapi.NewAIProviderHandler(deps.AIProviders, aiRegistry, log)
+			mux.Handle("GET /api/v1/platform/ai/providers", middleware.Chain(http.HandlerFunc(aiAdminH.List), identityAuth, platformOnly))
+			mux.Handle("POST /api/v1/platform/ai/providers", middleware.Chain(http.HandlerFunc(aiAdminH.Create), identityAuth, platformOnly))
+			mux.Handle("PATCH /api/v1/platform/ai/providers/{id}", middleware.Chain(http.HandlerFunc(aiAdminH.Update), identityAuth, platformOnly))
+			mux.Handle("DELETE /api/v1/platform/ai/providers/{id}", middleware.Chain(http.HandlerFunc(aiAdminH.Delete), identityAuth, platformOnly))
+			mux.Handle("POST /api/v1/platform/ai/providers/test", middleware.Chain(http.HandlerFunc(aiAdminH.Test), identityAuth, platformOnly))
+		}
 
 		if deps.UserRepo != nil {
 			autoH := &automation.Handler{Repo: db.NewAutomationRepository(deps.UserRepo), Conns: deps.Conns, Drivers: drivers, Journal: deps.AuditJournal, Config: cfg.Operations}
@@ -348,6 +360,8 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 			aiapi.WithValidator(sqlparse.NewCopilotValidator()),
 		)
 		aiH.SetConversations(deps.AIConversations)
+		aiH.SetRegistry(aiRegistry)
+		aiH.SetFeedback(deps.AIProviders)
 		mux.Handle("POST /api/v1/ai/chat/stream", middleware.Chain(http.HandlerFunc(aiH.ChatStream), requireAuth))
 		mux.Handle("POST /api/v1/ai/chat/{message_id}/stop", middleware.Chain(http.HandlerFunc(aiH.StopChat), requireAuth))
 		mux.Handle("GET /api/v1/ai/status", middleware.Chain(http.HandlerFunc(aiH.Status), requireAuth))
@@ -359,6 +373,7 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 		mux.Handle(`PATCH /api/v1/ai/conversations/{id}`, middleware.Chain(http.HandlerFunc(aiH.UpdateConversation), requireAuth))
 		mux.Handle(`DELETE /api/v1/ai/conversations/{id}`, middleware.Chain(http.HandlerFunc(aiH.DeleteConversation), requireAuth))
 		mux.Handle(`GET /api/v1/ai/conversations/{id}/messages`, middleware.Chain(http.HandlerFunc(aiH.ConversationMessages), requireAuth))
+		mux.Handle("POST /api/v1/ai/messages/{message_id}/feedback", middleware.Chain(http.HandlerFunc(aiH.Feedback), requireAuth))
 		mux.Handle("GET /api/v1/query/exports", middleware.Chain(http.HandlerFunc(qH.ListExports), requireAuth))
 		mux.Handle("POST /api/v1/query/exports", middleware.Chain(http.HandlerFunc(qH.CreateExport), requireAuth))
 		mux.Handle("POST /api/v1/query/exports/{id}/review", middleware.Chain(http.HandlerFunc(qH.ReviewExport), requireAuth, requireAdmin))
@@ -665,7 +680,39 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 func aiProviders(cfg *config.Config) []aiapi.Provider {
 	out := make([]aiapi.Provider, 0, len(cfg.AIProviders))
 	for _, p := range cfg.AIProviders {
-		out = append(out, aiapi.Provider{ID: p.ID, Label: p.Label, BaseURL: p.BaseURL, Model: p.Model, APIKey: p.APIKey})
+		out = append(out, aiapi.Provider{
+			ID: p.ID, Label: p.Label, BaseURL: p.BaseURL, Model: p.Model, APIKey: p.APIKey,
+			TimeoutSeconds: p.TimeoutSeconds, MaxTokens: p.MaxTokens,
+			SupportsJSON: p.SupportsJSON, SupportsStream: p.SupportsStream, SupportsTools: p.SupportsTools,
+		})
 	}
 	return out
+}
+
+// aiProviderRegistry 合并环境变量与平台数据库中的供应方；凭据在装载时解密。
+func aiProviderRegistry(cfg *config.Config, repo *db.AIProviderRepository, log *slog.Logger) *aiapi.Registry {
+	loader := func(ctx context.Context) ([]aiapi.Provider, error) {
+		if repo == nil {
+			return nil, nil
+		}
+		records, err := repo.List(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]aiapi.Provider, 0, len(records))
+		for _, record := range records {
+			key, err := repo.DecryptKey(record)
+			if err != nil {
+				log.Warn("解密供应方密钥失败", "provider", record.ID)
+				continue
+			}
+			out = append(out, aiapi.Provider{
+				ID: record.ID, Label: record.Label, BaseURL: record.BaseURL, Model: record.Model,
+				APIKey: key, TimeoutSeconds: record.TimeoutSeconds, MaxTokens: record.MaxTokens,
+				SupportsJSON: record.SupportsJSON, SupportsStream: record.SupportsStream, SupportsTools: record.SupportsTools,
+			})
+		}
+		return out, nil
+	}
+	return aiapi.NewRegistry(aiProviders(cfg), loader)
 }
