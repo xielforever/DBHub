@@ -223,6 +223,12 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, err)
 		return
 	}
+	// 第四类重附：历史被裁剪时，当前 SQL、对象与目标始终保留在输入中（Pinned），
+	// 并显式告知用户，避免误以为模型看过被裁掉的早期上下文。
+	if dropped > 0 {
+		resolved.Reasons = append(resolved.Reasons, "history_truncated")
+		steps = append(steps, stepEvent{Stage: "context", Label: "历史已裁剪，当前 SQL 与对象保持置顶"})
+	}
 
 	userContent, err := json.Marshal(map[string]any{
 		"text": userText(input), "question": question, "mode": input.Mode, "sql": input.SQL,
