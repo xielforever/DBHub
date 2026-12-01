@@ -1,6 +1,7 @@
-# DBHub SQL Copilot（P6-02 / P6-03）工程实施方案
+# DBHub SQL Copilot（P6-02 / P6-03）工程实施方案（v1.1）
 
-> **依据文档**：《DBHub SQL Copilot（P6-02 / P6-03）详细设计文档（v3）》  
+> **依据文档**：《DBHub SQL Copilot（P6-02 / P6-03）详细设计文档（v3.1）》  
+> **决策基线**：2026-12-01 冲突决策——隐藏目标、移除上下文 chips；意图分类/模型管理/布局/落稿/超时均沿用 v3  
 > **工程约定**：遵循仓库 `AGENTS.md`（文档先行、迁移只增不改、本地 Docker 容器验证、`go test -mod=vendor` 与 `vue-tsc + vite build` 门禁）  
 > **拆分原则**：按 **7 个可独立编译、独立单测、独立合并的 PR** 切分，支持前后端并行推进，任一 PR 回滚均不影响既有 P6-01 会话与工作台主链路。
 
@@ -77,27 +78,27 @@ flowchart LR
 
 ### PR-4（P6-02 / A4-a · #57）：前端 Composer 极简重构与多入口协同
 
-- **目标**：落地极简 3 元素底栏，打通浮标、报错条、选区悬浮条与快捷键 `Cmd/Ctrl+I` 四大入口。
+- **目标**：落地极简 2 元素底栏（模型胶囊 + 发送/停止），打通浮标、报错条、选区悬浮条与快捷键 `Cmd/Ctrl+I` 四大入口。
 - **具体改动清单**：
   1. **浮标增强（`CopilotFab.vue`）**：新增 `hasError` 外圈轻提示环与悬停 `SQL 助手（⌘I）` Tooltip。
   2. **Composer 极简改造（`CopilotPanel.vue`、`useCopilotChat.ts`、`api/copilot.ts`）**：
      - 移除模式下拉框与 `当前：effectiveMode` 文案，支持输入框 `/` 指令解析（`/fix` `/explain` `/optimize`）。
-     - 目标库移至顶栏副标题；默认隐藏全文 SQL Chip，仅按需展示选区/报错/`@对象` 动态 Chip。
-     - 「查看本次上下文」移至每条已发消息气泡底部的微型图标。
-     - 底栏收敛为：`+` 弹出菜单 + 模型轻量胶囊 + 发送/停止二合一按钮。
+     - **不展示任何目标/库/方言**（顶栏也不显示）；不展示选区/报错/`@` 对象等任何上下文 Chip，上下文由 Agent 内部读取。
+     - 「读取详情」只读入口放在每条助手消息底部（展示选中的上下文源、提示词版本与字节数），不在 Composer 常驻。
+     - 底栏收敛为：模型轻量胶囊 + 发送/停止二合一按钮（移除 `+` 批量附加菜单与附件行）。
      - 接入 SSE `event: step` 渲染单行可折叠 Agent 步骤条，以及 `target_switched` 切换分割提示。
   3. **多入口联动（`SqlMonaco.vue`、`SqlWorkspace.vue`）**：
      - 注册 `Cmd/Ctrl+I` 全局工作台快捷键呼出/聚焦面板。
      - 在 `SqlMonaco` 选区上方渲染紧凑悬浮条（解释 / 优化 / 问 AI）。
      - 在查询结果报错条右侧增加「AI 修复」按钮，一键带入报错与 SQL 拉起面板。
 - **单测与验收门槛**：
-  - 对应验收 **T-CP8**：无 `ai.use` 时所有新入口不渲染；流式中断、跨标签与跨空间切换时状态正确隔离；`npm run build` + `npm run test:query` 通过。
+  - 对应验收 **T-CP8**：底栏仅模型胶囊与发送/停止 2 个交互位，无模式下拉、无目标展示、无上下文 Chip、无 `+` 菜单；无 `ai.use` 时所有新入口不渲染；流式中断、跨标签与跨空间切换时状态正确隔离；`npm run build` + `npm run test:query` 通过。
 
 ### PR-5（P6-02 / A4-b · #58）：`@` 快捷提及、Monaco 原位 Diff、反馈与遗留清理
 
 - **目标**：补齐 IDE 级对象引用与安全对比应用体验，同时清理历史遗留死代码。
 - **具体改动清单**：
-  1. **`@` 提及浮层**：新增 `frontend/src/views/query/components/CopilotMentionPopover.vue`（防抖 200ms + `AbortController`、分组展示、`↑/↓/Enter/Esc` 键盘导航、8 表上限约束），接入 `CopilotPanel.vue`。
+  1. **`@` 提及浮层**：新增 `frontend/src/views/query/components/CopilotMentionPopover.vue`（防抖 200ms + `AbortController`、分组展示、`↑/↓/Enter/Esc` 键盘导航、8 表上限约束），选中对象以输入内联文本体现、不生成常驻 Chip；接入 `CopilotPanel.vue`。
   2. **原位 Diff 覆盖层**：新增 `frontend/src/views/query/components/SqlDiffOverlay.vue` 封装 Monaco `DiffEditor`，提供「确认应用（走 `executeEdits` 保撤销栈）」「新标签打开」「取消」，只读脚本禁用直接应用；确认应用后静默上报 `applied_diff` 反馈。
   3. **消息质量反馈**：助手卡片增加轻量化点赞/点踩按钮，对接 `POST /api/v1/ai/messages/{id}/feedback`。
   4. **遗留组件清理**：移除路线图已登记但未清理的旧版未引用组件 `AiAssistantPanel.vue`、`AiOptimizePane.vue` 及对应废弃调用，确保无残留引用。
@@ -125,6 +126,12 @@ flowchart LR
 - **验收门槛**：对应 **T-CP12**，重点验证跨空间或无权限报表/指标绝对不可被检索或注入上下文；工单预审不绕过既有审批与目标修订核对。
 
 ---
+
+## 3.1 本期不做的变更（决策记录）
+
+- **不做双工作区**：保持现有 720px 停靠面板，打开助手不自动收起脚本区、编辑器不自适应变宽（决策 5 按 v3）。
+- **不做直接替换/追加**：SQL 落稿统一走 Monaco 原位 Diff「对比并应用」（决策 6 按 v3）。
+- **不做 Composer 上下文附件**：无目标展示、无上下文 Chip、无 `+` 批量附加菜单（决策 1、3 按 v5）；仅保留 `@` 输入内联引用与模型胶囊。
 
 ## 4. 统一验证门禁与文档同步清单（Definition of Done）
 
