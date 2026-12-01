@@ -3,16 +3,20 @@ package adminapi
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/user/dbhub/internal/aiapi"
+	"github.com/user/dbhub/internal/auditctx"
 	"github.com/user/dbhub/internal/db"
 	"github.com/user/dbhub/internal/httpx"
 )
@@ -21,15 +25,17 @@ import (
 type AIProviderHandler struct {
 	repo     *db.AIProviderRepository
 	registry *aiapi.Registry
+	audit    *db.AuditRepository
 	log      *slog.Logger
 	client   *http.Client
 }
 
 // NewAIProviderHandler 构造处理器。
-func NewAIProviderHandler(repo *db.AIProviderRepository, registry *aiapi.Registry, log *slog.Logger) *AIProviderHandler {
+func NewAIProviderHandler(repo *db.AIProviderRepository, registry *aiapi.Registry, audit *db.AuditRepository, log *slog.Logger) *AIProviderHandler {
 	return &AIProviderHandler{
 		repo:     repo,
 		registry: registry,
+		audit:    audit,
 		log:      log,
 		client: &http.Client{
 			Timeout: 15 * time.Second,
@@ -161,6 +167,7 @@ func (h *AIProviderHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.invalidate()
+	h.recordAudit(r, "AI_PROVIDER_CREATE", record.ID, "")
 	httpx.OK(w, h.view(record))
 }
 
@@ -193,6 +200,7 @@ func (h *AIProviderHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.invalidate()
+	h.recordAudit(r, "AI_PROVIDER_UPDATE", record.ID, "")
 	httpx.OK(w, h.view(record))
 }
 
@@ -212,6 +220,7 @@ func (h *AIProviderHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.invalidate()
+	h.recordAudit(r, "AI_PROVIDER_DELETE", id, "")
 	httpx.OK(w, map[string]any{"deleted": true})
 }
 
@@ -249,8 +258,16 @@ func (h *AIProviderHandler) Test(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok, latency, message := h.probe(r.Context(), baseURL, model, key)
-	if id := strings.TrimSpace(in.ID); id != "" && ok {
-		_ = h.repo.TouchTest(r.Context(), id, ok, latency)
+	if id := strings.TrimSpace(in.ID); id != "" {
+		if ok {
+			_ = h.repo.TouchTest(r.Context(), id, ok, latency)
+		}
+		action := "AI_PROVIDER_TEST"
+		if !ok {
+			h.recordAudit(r, action, id, message)
+		} else {
+			h.recordAudit(r, action, id, "")
+		}
 	}
 	httpx.OK(w, map[string]any{"ok": ok, "latency_ms": latency, "message": message})
 }
@@ -312,4 +329,48 @@ func (h *AIProviderHandler) fail(w http.ResponseWriter, err error) {
 		}
 		httpx.Fail(w, httpx.Internal("供应方操作失败", err))
 	}
+}
+
+// recordAudit 记录平台供应方变更；不写密钥或请求正文。
+func (h *AIProviderHandler) recordAudit(r *http.Request, action, resource, errorMessage string) {
+	if h.audit == nil {
+		return
+	}
+	ctx := db.WithPlatformAudit(r.Context())
+	claims := claimsOf(r)
+	var userID *int64
+	if claims != nil && claims.Subject > 0 {
+		userID = &claims.Subject
+	}
+	status := int16(200)
+	if errorMessage != "" {
+		status = 400
+	}
+	audit := &db.AuditLog{
+		EventID: newAuditID(), CreatedAt: time.Now().UTC(),
+		UserID: userID, TraceID: r.Header.Get("X-Request-ID"),
+		Action: action, ResourceType: "AI_PROVIDER", ResourceName: resource,
+		IPAddress: clientIP(r), UserAgent: r.UserAgent(),
+		Status: status, ErrorMessage: errorMessage, Context: auditctx.Read(ctx),
+	}
+	_ = h.audit.Create(ctx, audit)
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func newAuditID() string {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "00000000-0000-4000-8000-000000000000"
+	}
+	raw[6] = (raw[6] & 0x0f) | 0x40
+	raw[8] = (raw[8] & 0x3f) | 0x80
+	encoded := hex.EncodeToString(raw)
+	return encoded[0:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:]
 }

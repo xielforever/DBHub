@@ -217,7 +217,7 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 		mux.Handle("GET /api/v1/audit-logs/delivery", middleware.Chain(http.HandlerFunc(auditH.Delivery), requireAuth, requireAdmin, platformOnly))
 
 		if deps.AIProviders != nil {
-			aiAdminH := adminapi.NewAIProviderHandler(deps.AIProviders, aiRegistry, log)
+			aiAdminH := adminapi.NewAIProviderHandler(deps.AIProviders, aiRegistry, deps.Audit, log)
 			mux.Handle("GET /api/v1/platform/ai/providers", middleware.Chain(http.HandlerFunc(aiAdminH.List), identityAuth, platformOnly))
 			mux.Handle("POST /api/v1/platform/ai/providers", middleware.Chain(http.HandlerFunc(aiAdminH.Create), identityAuth, platformOnly))
 			mux.Handle("PATCH /api/v1/platform/ai/providers/{id}", middleware.Chain(http.HandlerFunc(aiAdminH.Update), identityAuth, platformOnly))
