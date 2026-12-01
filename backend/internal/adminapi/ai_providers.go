@@ -238,18 +238,31 @@ func (h *AIProviderHandler) Test(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	baseURL, model, key := strings.TrimSpace(in.BaseURL), strings.TrimSpace(in.Model), in.APIKey
-	if id := strings.TrimSpace(in.ID); id != "" {
-		record, err := h.repo.Get(r.Context(), id)
-		if err != nil {
-			h.fail(w, err)
-			return
-		}
-		baseURL, model = record.BaseURL, record.Model
-		if strings.TrimSpace(key) == "" {
-			key, err = h.repo.DecryptKey(record)
-			if err != nil {
-				httpx.Fail(w, httpx.Internal("读取供应方密钥失败", err))
+	id := strings.TrimSpace(in.ID)
+	fromRegistry := false
+	if id != "" {
+		if h.registry != nil && h.registry.EnvManaged(id) {
+			// 环境变量托管项不在数据库，直接从注册表取内存中的密钥。
+			provider, ok := h.registry.Resolve(id)
+			if !ok {
+				httpx.Fail(w, httpx.NotFound("供应方不存在"))
 				return
+			}
+			baseURL, model, key = provider.BaseURL, provider.Model, provider.APIKey
+			fromRegistry = true
+		} else {
+			record, err := h.repo.Get(r.Context(), id)
+			if err != nil {
+				h.fail(w, err)
+				return
+			}
+			baseURL, model = record.BaseURL, record.Model
+			if strings.TrimSpace(key) == "" {
+				key, err = h.repo.DecryptKey(record)
+				if err != nil {
+					httpx.Fail(w, httpx.Internal("读取供应方密钥失败", err))
+					return
+				}
 			}
 		}
 	}
@@ -258,8 +271,8 @@ func (h *AIProviderHandler) Test(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok, latency, message := h.probe(r.Context(), baseURL, model, key)
-	if id := strings.TrimSpace(in.ID); id != "" {
-		if ok {
+	if id != "" {
+		if ok && !fromRegistry {
 			_ = h.repo.TouchTest(r.Context(), id, ok, latency)
 		}
 		action := "AI_PROVIDER_TEST"
