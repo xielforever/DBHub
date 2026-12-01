@@ -19,10 +19,8 @@ func recoveryActions() []string {
 	return []string{"space.page", "space.members.view", "space.members.exit", "space.menus.view", "space.menus.manage", "space.roles.view", "space.roles.manage", "space.assign.view", "space.assign.manage", "space.policy.view"}
 }
 
-func (r *UserRepository) HasRecoveryRegistration(ctx context.Context) bool {
-	var available bool
-	e := r.pool.maintenance.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM sys_iam_recovery_roster r JOIN sys_users u ON u.id=r.user_id WHERE r.user_id=$1 AND r.active AND u.is_active)`, ActorID(ctx)).Scan(&available)
-	return e == nil && available
+func (r *UserRepository) HasRecoveryRegistration(ctx context.Context)bool{
+ var available bool;e:=r.pool.maintenance.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM sys_iam_recovery_roster r JOIN sys_users u ON u.id=r.user_id WHERE r.user_id=$1 AND r.active AND u.is_active)`,ActorID(ctx)).Scan(&available);return e==nil&&available
 }
 
 type IAMRecoveryCommand struct {
