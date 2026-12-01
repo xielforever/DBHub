@@ -291,9 +291,9 @@ func (h *Handler) buildResult(stored storedContext, completion Completion) (Comp
 	referenceErr := checkReferences(stored.Mode, out, objects)
 
 	sqlChecks := []SQLCheck{}
-	if shapeErr == nil && referenceErr == nil && stored.Mode != ModeExplain {
+	if shapeErr == nil && referenceErr == nil && sqlProducingMode(stored.Mode) {
 		sqlChecks = h.validator.Validate(stored.Dialect, stored.Database, out.SQL, objects)
-	} else if stored.Mode != ModeExplain {
+	} else if sqlProducingMode(stored.Mode) {
 		sqlChecks = []SQLCheck{
 			{Code: "single_read_only_statement", Status: CheckNotApplicable},
 			{Code: "objects_and_columns", Status: CheckNotApplicable},
@@ -307,7 +307,7 @@ func (h *Handler) buildResult(stored storedContext, completion Completion) (Comp
 	}
 	if result.Validation.Passed() {
 		result.Status = "ready"
-		if stored.Mode != ModeExplain {
+		if sqlProducingMode(stored.Mode) {
 			result.SQL = out.SQL
 		}
 	} else {

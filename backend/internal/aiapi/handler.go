@@ -67,6 +67,7 @@ type Handler struct {
 	meta          MetadataSource
 	validator     SQLValidator
 	conversations copilot.Repository
+	searcher      TableSearcher
 	feedback      FeedbackStore
 
 	mu     sync.Mutex

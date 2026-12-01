@@ -138,12 +138,17 @@ func checkModelOutputBudget(out ModelOutput) error {
 }
 
 // checkModeShape 保证模型返回与任务模式一致：解释不得返回 SQL，生成与纠错必须返回 SQL。
+// sqlProducingMode 表示该模式需要返回可执行 SQL。
+func sqlProducingMode(mode string) bool {
+	return mode == ModeGenerate || mode == ModeFix
+}
+
 func checkModeShape(mode string, out ModelOutput) error {
 	hasSQL := strings.TrimSpace(out.SQL) != ""
 	switch mode {
-	case ModeExplain:
+	case ModeExplain, ModeChat:
 		if hasSQL {
-			return fmt.Errorf("解释任务不应返回可执行 SQL")
+			return fmt.Errorf("解释或问答任务不应返回可执行 SQL")
 		}
 	case ModeGenerate, ModeFix:
 		if !hasSQL {

@@ -1831,6 +1831,14 @@
       "known": true
     },
     {
+      "pattern": "GET /api/v1/ai/context/suggestions",
+      "scope": "workspace",
+      "any": [
+        "ai.use"
+      ],
+      "known": true
+    },
+    {
       "pattern": "POST /api/v1/assets/lineage/refresh",
       "scope": "workspace",
       "any": [

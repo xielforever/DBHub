@@ -358,6 +358,7 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 			aiapi.WithRequestStore(aiapi.NewRedisRequestStore(deps.Redis)),
 			aiapi.WithMetadata(qH),
 			aiapi.WithValidator(sqlparse.NewCopilotValidator()),
+			aiapi.WithTableSearcher(qH),
 		)
 		aiH.SetConversations(deps.AIConversations)
 		aiH.SetRegistry(aiRegistry)
@@ -374,6 +375,7 @@ func NewRouter(cfg *config.Config, log *slog.Logger, users auth.UserStore, deps 
 		mux.Handle(`DELETE /api/v1/ai/conversations/{id}`, middleware.Chain(http.HandlerFunc(aiH.DeleteConversation), requireAuth))
 		mux.Handle(`GET /api/v1/ai/conversations/{id}/messages`, middleware.Chain(http.HandlerFunc(aiH.ConversationMessages), requireAuth))
 		mux.Handle("POST /api/v1/ai/messages/{message_id}/feedback", middleware.Chain(http.HandlerFunc(aiH.Feedback), requireAuth))
+		mux.Handle("GET /api/v1/ai/context/suggestions", middleware.Chain(http.HandlerFunc(aiH.Suggestions), requireAuth))
 		mux.Handle("GET /api/v1/query/exports", middleware.Chain(http.HandlerFunc(qH.ListExports), requireAuth))
 		mux.Handle("POST /api/v1/query/exports", middleware.Chain(http.HandlerFunc(qH.CreateExport), requireAuth))
 		mux.Handle("POST /api/v1/query/exports/{id}/review", middleware.Chain(http.HandlerFunc(qH.ReviewExport), requireAuth, requireAdmin))

@@ -39,6 +39,7 @@ const (
 	ModeGenerate = "generate"
 	ModeExplain  = "explain"
 	ModeFix      = "fix"
+	ModeChat     = "chat"
 )
 
 // SQL 来源范围。
@@ -98,14 +99,23 @@ type PreviewRequest struct {
 // ModelInput 是发送给模型的实际用户消息。字段顺序固定，序列化结果即上下文指纹
 // 的输入；不要在中间插入会随版本变化的字段而不升级 PromptVersion。
 type ModelInput struct {
-	Mode         string         `json:"mode"`
-	Dialect      string         `json:"dialect"`
-	Database     string         `json:"database"`
-	Prompt       string         `json:"prompt,omitempty"`
-	SQL          string         `json:"sql,omitempty"`
-	SQLSource    string         `json:"sql_source,omitempty"`
-	ErrorMessage string         `json:"error_message,omitempty"`
-	Objects      []ObjectSchema `json:"objects"`
+	Mode          string         `json:"mode"`
+	Dialect       string         `json:"dialect"`
+	Database      string         `json:"database"`
+	Prompt        string         `json:"prompt,omitempty"`
+	SQL           string         `json:"sql,omitempty"`
+	SQLSource     string         `json:"sql_source,omitempty"`
+	ErrorMessage  string         `json:"error_message,omitempty"`
+	ResultSummary string         `json:"result_summary,omitempty"`
+	ExplainPlan   string         `json:"explain_plan,omitempty"`
+	Repair        *RepairInfo    `json:"repair,omitempty"`
+	Objects       []ObjectSchema `json:"objects"`
+}
+
+// RepairInfo 是首次校验失败后回喂给模型的确定性修正信息。
+type RepairInfo struct {
+	Reason string   `json:"reason"`
+	Checks []string `json:"checks,omitempty"`
 }
 
 // PreviewResponse 是外发预览的成功响应；ModelInput 与实际外发内容逐字节一致。
@@ -143,6 +153,10 @@ func (in *PreviewRequest) normalize() ([]string, error) {
 		}
 		if strings.TrimSpace(in.SQL) != "" || strings.TrimSpace(in.ErrorMessage) != "" {
 			return nil, httpx.BadRequest("生成任务不能携带 SQL 或错误摘要")
+		}
+	case ModeChat:
+		if strings.TrimSpace(in.Prompt) == "" {
+			return nil, httpx.BadRequest("请描述你的问题")
 		}
 	case ModeExplain, ModeFix:
 		if strings.TrimSpace(in.SQL) == "" {

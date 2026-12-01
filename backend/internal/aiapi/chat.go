@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/user/dbhub/internal/aiapi/agent"
 	"github.com/user/dbhub/internal/auditctx"
 	"github.com/user/dbhub/internal/auth"
 	"github.com/user/dbhub/internal/copilot"
@@ -29,7 +31,7 @@ const chatSystemPrompt = `你是数据库 SQL 助手，在一次连续对话中�
 
 规则：
 1. 只输出 JSON，不要 Markdown 代码块或额外说明。
-2. mode 为 explain 时 sql 必须为空字符串；generate/fix 必须给出单条只读 SQL。
+2. mode 为 explain 或 chat 时 sql 必须为空字符串；generate/fix 必须给出单条只读 SQL。
 3. 只允许单条 SELECT（可含只读 CTE 与 UNION）；禁止写入、DDL、事务、锁定、EXPLAIN 与多语句。
 4. 只能引用 objects 中给出的对象和字段；不要编造不存在的表、字段或函数。
 5. 表必须完整限定：postgres 用 schema.table，mysql 用 database.table。
@@ -37,7 +39,8 @@ const chatSystemPrompt = `你是数据库 SQL 助手，在一次连续对话中�
 7. references 必须与 SQL 实际使用的对象一致。
 8. 不确定的信息写入 uncertainties，不要编造执行耗时或优化收益。
 9. 输出的 SQL 只供用户审阅，不会自动执行。
-10. 如果用户消息带有 prompt（用户本次提出的问题），必须直接回答该问题：解释模式应围绕问题说明 SQL，纠正模式应针对问题与错误给出修正；未提供 prompt 时按默认职责处理。`
+10. 如果用户消息带有 prompt（用户本次提出的问题），必须直接回答该问题：解释模式应围绕问题说明 SQL，纠正模式应针对问题与错误给出修正；未提供 prompt 时按默认职责处理。
+11. 如果输入带有 repair 字段，说明上次输出未通过确定性校验；必须针对 checks 中的失败项修正后重新输出完整 JSON。`
 
 // HistoryTurn 历史轮次摘要，仅携带角色与文本。
 type HistoryTurn struct {
@@ -59,6 +62,11 @@ type chatInput struct {
 	ErrorMessage      string      `json:"error_message"`
 	Objects           []ObjectRef `json:"objects"`
 	RegenerateMessage string      `json:"regenerate_message_id"`
+	ExplicitIntent    string      `json:"explicit_intent"`
+	Selection         string      `json:"selection"`
+	ResultSummary     string      `json:"result_summary"`
+	ResultSample      string      `json:"result_sample"`
+	ExplainPlan       string      `json:"explain_plan"`
 }
 
 // ChatStream POST /api/v1/ai/chat/stream
@@ -100,6 +108,40 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		httpx.Fail(w, httpx.BadRequest("未找到可用的模型供应方"))
 		return
+	}
+
+	var plan agent.Plan
+	var resolved agent.Resolved
+	steps := []stepEvent{}
+	if strings.TrimSpace(in.Mode) == "" {
+		plan = h.routeIntent(r.Context(), in, providerID)
+		mode, ok := modeForIntent(plan.Intent)
+		if !ok {
+			httpx.Fail(w, httpx.BadRequest("无法识别的问题类型，请补充说明"))
+			return
+		}
+		in.Mode = mode
+		resolved = agent.Resolve(agent.ResolveInput{
+			Plan: plan,
+			Snapshot: agent.Snapshot{
+				Dialect: "", Database: strings.TrimSpace(in.Database),
+				EditorSQL: in.SQL, Selection: in.Selection, ErrorMessage: in.ErrorMessage,
+				ResultSummary: in.ResultSummary, ResultSample: in.ResultSample, ExplainPlan: in.ExplainPlan,
+			},
+		})
+		applyResolved(&in, resolved)
+		steps = append(steps,
+			stepEvent{Stage: "routing", Label: intentLabel(plan.Intent)},
+			stepEvent{Stage: "context", Label: sourcesLabel(resolved.Sources)},
+		)
+		if (plan.Intent == agent.IntentCreateSQL || plan.Intent == agent.IntentOptimize) &&
+			len(in.Objects) == 0 && h.searcher != nil {
+			keyword := autoKeyword(in.Prompt, in.SQL)
+			if refs, searchErr := h.searcher.SearchTables(r, in.ConnectionID, in.Database, keyword, 8); searchErr == nil && len(refs) > 0 {
+				in.Objects = refs
+				steps = append(steps, stepEvent{Stage: "tool_call", Label: "自动补齐 " + strconv.Itoa(len(refs)) + " 个表"})
+			}
+		}
 	}
 
 	preview := PreviewRequest{
@@ -150,7 +192,8 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	question := strings.TrimSpace(preview.Prompt)
-	input := ModelInput{Mode: preview.Mode, Dialect: schema.Dialect, Database: preview.Database, Objects: schema.Objects, Prompt: question}
+	input := ModelInput{Mode: preview.Mode, Dialect: schema.Dialect, Database: preview.Database, Objects: schema.Objects, Prompt: question,
+		ResultSummary: strings.TrimSpace(in.ResultSummary), ExplainPlan: strings.TrimSpace(in.ExplainPlan)}
 	switch preview.Mode {
 	case ModeGenerate:
 		// 生成模式的问题已在 Prompt 中。
@@ -234,6 +277,9 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 		return true
 	}
+	for _, step := range steps {
+		writeEvent("step", step)
+	}
 	if !writeEvent("meta", map[string]any{
 		"conversation_id": conversation.ID, "message_id": assistant.ID,
 		"user_message_id": userMessage.ID, "model": provider.Model,
@@ -241,6 +287,8 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 		"system_prompt": chatSystemPrompt, "prompt_version": chatPromptVersion,
 		"history_turns": len(history), "context_bytes": len(fullInput),
 		"dialect": input.Dialect, "database": input.Database,
+		"resolved_intent": string(plan.Intent), "context_sources": resolved.Sources,
+		"context_sources_bytes": resolved.Bytes, "reattached_reasons": resolved.Reasons,
 	}) {
 		h.failMessage(assistant.ID, "客户端已断开", "cancelled")
 		return
@@ -279,13 +327,33 @@ func (h *Handler) ChatStream(w http.ResponseWriter, r *http.Request) {
 		Provider: providerID, ModelInput: fullInput, ContextHash: hashBytes(fullInput),
 	}
 	result, buildErr := h.buildResult(stored, completion)
-	elapsed := time.Since(started).Milliseconds()
 	if buildErr != nil {
 		h.failMessage(assistant.ID, "模型返回内容无效", "failed")
 		writeEvent("error", map[string]string{"message": "模型返回内容无效"})
 		writeEvent("done", map[string]any{"message_id": assistant.ID})
 		return
 	}
+	// AST 有界自修复：首次 rejected 时回喂失败项，最多一次。
+	if result.Status == "rejected" {
+		writeEvent("step", stepEvent{Stage: "repairing", Label: "首次校验未通过，正在修正"})
+		repairInput := input
+		repairInput.Repair = &RepairInfo{Reason: "首次生成未通过只读与结构校验", Checks: failedCheckCodes(result.Validation)}
+		if repairRaw, _, repairErr := buildChatInput(repairInput, history); repairErr == nil {
+			repairStored := stored
+			repairStored.ModelInput = repairRaw
+			repairStored.ContextHash = hashBytes(repairRaw)
+			if repairCompletion, streamErr := h.Stream(streamCtx, providerID, chatSystemPrompt, string(repairRaw), onDelta); streamErr == nil {
+				if repairResult, repairBuildErr := h.buildResult(repairStored, repairCompletion); repairBuildErr == nil {
+					result = repairResult
+					completion = repairCompletion
+					if result.Status == "ready" {
+						writeEvent("step", stepEvent{Stage: "validating", Label: "修正后校验通过"})
+					}
+				}
+			}
+		}
+	}
+	elapsed := time.Since(started).Milliseconds()
 	result.RequestID = in.RequestID
 	payload, _ := json.Marshal(result)
 	status := "complete"
@@ -417,6 +485,10 @@ func validateChatInput(preview *PreviewRequest) error {
 	case ModeExplain, ModeFix:
 		if strings.TrimSpace(preview.SQL) == "" {
 			return httpx.BadRequest("解释或纠错需要编辑器中的 SQL")
+		}
+	case ModeChat:
+		if strings.TrimSpace(preview.Prompt) == "" {
+			return httpx.BadRequest("请描述你的问题")
 		}
 		if preview.Mode == ModeFix && strings.TrimSpace(preview.ErrorMessage) == "" {
 			return httpx.BadRequest("纠错需要最近一次执行的错误信息")
