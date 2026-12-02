@@ -1097,3 +1097,11 @@ Monaco内部原生控件是明确外观例外；数据密集网格可12px只读�
 | `CopilotObjectPicker` | `open`、`candidates`、`selected`、`database`、`loading`、`error`、`limit` | `toggle`、`retry`、`confirm`、`close` |
 
 验收编号：T-CP1 浮标与回焦、T-CP2 自动附加与失效、T-CP3 流式与停止、T-CP4 版本切换、T-CP5 会话管理（重命名/归档/删除/搜索）、T-CP6 无权限与无模型、T-CP7 窄屏与键盘。
+
+### P6-02 PR-4 修订（双工作区与极简 Composer）
+
+- **双工作区**：打开 SQL 助手时自动收起脚本区，助手以右侧停靠列进入 `.sql-layout` 网格；编辑器/结果区自适应，关闭后恢复用户此前的脚本区开合状态。宽度默认 `42%`（560–900px），中缝可拖拽并记忆。
+- **Composer 极简**：移除任务模式下拉、目标展示、上下文 Chip、`+` 批量附加菜单；底栏仅保留模型供应方胶囊与发送/停止二合一按钮。支持 `/fix`、`/explain`、`/optimize`、`/generate` 指令，其余由服务端自动路由。
+- **读取回执**：助手消息顶部显示「意图：… · 已读取：…」折叠区，展开可见模型、提示词版本与 SSE step（routing/context/tool_call/repairing 等）；「读取详情」位于消息底部，不再占用 Composer。
+- **多入口**：浮标在存在执行错误时显示危险色提示环；支持 `Cmd/Ctrl+I` 呼出；执行失败区域提供「AI 修复」按钮；打开面板自动收起脚本区。
+- **未完成**：编辑器选区悬浮条（解释/优化/问 AI）尚未实现，列为 #57 剩余项。

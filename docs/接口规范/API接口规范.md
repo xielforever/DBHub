@@ -1086,3 +1086,15 @@ event: done    data: {"message_id","conversation_id","duration_ms","history_trun
 - 停止或断线：已生成内容保留，消息状态记为 `cancelled/failed`
 - 结果校验失败或模型 `rejected`：`result` 中不含可替换 SQL
 - 审计动作：`AI_ASSIST/chat`，不记录正文
+
+### P6-02 PR-3/PR-4 流式扩展
+
+`POST /api/v1/ai/chat/stream` 新增可选字段：`explicit_intent`（fix/explain/optimize/generate/create）、`selection`、`result_summary`、`explain_plan`；`mode` 可省略，省略时由服务端三级路由决定，新增 `chat` 模式（sql 必须为空）。
+
+SSE 新增事件与字段：
+
+- `event: step`：`{"stage":"routing|tool_call|context|repairing|validating","label":"..."}`
+- `event: meta` 增加：`resolved_intent`、`context_sources[]`、`context_sources_bytes`、`reattached_reasons[]`
+- `result` 与 `meta` 的既有字段保持不变；请求由 `ai.use` 鉴权。
+
+自动路由只在 `mode` 为空时生效；显式 `mode` 保持原有行为，向后兼容。
