@@ -89,14 +89,24 @@ export interface CopilotChatPayload {
   conversation_id?: string
   connection_id: number
   database: string
-  mode: CopilotMode
+  /** 显式意图（来自 /fix 等指令）；留空时由服务端自动路由。 */
+  mode?: CopilotMode
+  explicit_intent?: 'generate' | 'explain' | 'fix' | 'optimize' | 'create' | ''
   provider?: string
   prompt?: string
   sql?: string
   sql_source?: 'selection' | 'full'
+  selection?: string
   error_message?: string
+  result_summary?: string
+  explain_plan?: string
   objects?: CopilotObjectRef[]
   regenerate_message_id?: string
+}
+
+export interface CopilotStreamStep {
+  stage: string
+  label: string
 }
 
 export interface CopilotStreamMeta {
@@ -112,6 +122,10 @@ export interface CopilotStreamMeta {
   context_bytes: number
   dialect: string
   database: string
+  resolved_intent?: string
+  context_sources?: string[]
+  context_sources_bytes?: number
+  reattached_reasons?: string[]
 }
 
 export interface CopilotStreamDone {
@@ -123,6 +137,7 @@ export interface CopilotStreamDone {
 
 export interface CopilotStreamHandlers {
   onMeta?: (meta: CopilotStreamMeta) => void
+  onStep?: (step: CopilotStreamStep) => void
   onDelta?: (text: string) => void
   onResult?: (result: CopilotResult) => void
   onError?: (message: string) => void
@@ -204,6 +219,9 @@ export async function streamCopilotChat(
     switch (event) {
       case 'meta':
         options.handlers.onMeta?.(data as CopilotStreamMeta)
+        break
+      case 'step':
+        options.handlers.onStep?.(data as CopilotStreamStep)
         break
       case 'delta':
         options.handlers.onDelta?.((data as { text: string }).text || '')

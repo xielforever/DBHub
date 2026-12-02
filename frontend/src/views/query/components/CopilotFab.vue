@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { Sparkles } from 'lucide-vue-next'
 
-const props = withDefaults(defineProps<{ hidden?: boolean; busy?: boolean; badge?: number }>(), {
+const props = withDefaults(defineProps<{ hidden?: boolean; busy?: boolean; badge?: number; hasError?: boolean }>(), {
   hidden: false,
   busy: false,
   badge: 0,
+  hasError: false,
 })
 const emit = defineEmits<{ (e: 'open'): void }>()
 </script>
 
 <template>
-  <button v-if="!props.hidden" type="button" class="copilot-fab ui-control-target" :aria-label="props.busy ? 'SQL 助手，正在生成' : '打开 SQL 助手'"
-    @click="emit('open')">
+  <button v-if="!props.hidden" type="button" class="copilot-fab ui-control-target" :class="{ 'copilot-fab--error': props.hasError }"
+    :aria-label="props.busy ? 'SQL 助手，正在生成' : props.hasError ? 'SQL 助手，执行失败待修复' : '打开 SQL 助手'" @click="emit('open')">
     <Sparkles :size="22" aria-hidden="true" />
     <span v-if="props.busy" class="copilot-fab__pulse" aria-hidden="true" />
     <span v-else-if="props.badge > 0" class="copilot-fab__badge">{{ props.badge }}</span>
@@ -36,6 +37,7 @@ const emit = defineEmits<{ (e: 'open'): void }>()
   box-shadow: 0 8px 24px rgb(35 36 34 / 20%);
 }
 .copilot-fab:hover { filter: brightness(1.05); }
+.copilot-fab--error { box-shadow: 0 0 0 2px var(--db-danger), 0 8px 24px rgb(35 36 34 / 20%); }
 .copilot-fab:focus-visible { outline: 2px solid var(--db-focus); outline-offset: 2px; }
 .copilot-fab__badge {
   position: absolute;

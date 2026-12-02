@@ -7,6 +7,7 @@ import {
   type CopilotConversation,
   type CopilotMessage,
   type CopilotStreamMeta,
+  type CopilotStreamStep,
   type CopilotProvider,
   type CopilotResult,
 } from '../../api/copilot'
@@ -44,6 +45,12 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
   const systemPrompt = ref('')
   const promptVersion = ref('')
   const lastMeta = ref<CopilotStreamMeta | null>(null)
+  const steps = shallowRef<CopilotStreamStep[]>([])
+  const resolvedIntent = ref('')
+  const contextSources = shallowRef<string[]>([])
+  const contextSourcesBytes = ref(0)
+  const reattachedReasons = shallowRef<string[]>([])
+  const lastModel = ref('')
   let controller: AbortController | null = null
 
   const current = computed(() => conversations.value.find(item => item.id === currentId.value) ?? null)
@@ -181,6 +188,12 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
     if (streaming.value) return
     error.value = ''
     streamingText.value = ''
+    steps.value = []
+    resolvedIntent.value = ''
+    contextSources.value = []
+    contextSourcesBytes.value = 0
+    reattachedReasons.value = []
+    lastModel.value = ''
     const requestId = newRequestId()
     lastRequestId.value = requestId
     controller = new AbortController()
@@ -219,6 +232,11 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
           handlers: {
             onMeta: meta => {
               lastMeta.value = meta
+              resolvedIntent.value = meta.resolved_intent ?? ''
+              contextSources.value = meta.context_sources ?? []
+              contextSourcesBytes.value = meta.context_sources_bytes ?? 0
+              reattachedReasons.value = meta.reattached_reasons ?? []
+              lastModel.value = meta.model ?? ''
               currentId.value = meta.conversation_id
               patchLocalMessage(assistantLocalId, { id: meta.message_id, conversation_id: meta.conversation_id })
               assistantLocalId = meta.message_id
@@ -236,6 +254,9 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
                 },
                 ...conversations.value.filter(item => item.id !== meta.conversation_id),
               ]
+            },
+            onStep: step => {
+              steps.value = [...steps.value, step]
             },
             onDelta: text => {
               streamingText.value += text
@@ -303,6 +324,7 @@ export function useCopilotChat(deps: CopilotSessionDeps) {
     providers, provider, configured, statusLoading,
     streaming, streamingText, activeAssistantId, error, lastRequestId,
     systemPrompt, promptVersion, lastMeta,
+    steps, resolvedIntent, contextSources, contextSourcesBytes, reattachedReasons, lastModel,
     loadStatus, loadConversations, openConversation, newConversation,
     renameConversation, setArchived, deleteConversation, send, regenerate, stop,
     applyResult, dispose,

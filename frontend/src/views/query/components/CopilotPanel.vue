@@ -1,19 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Sparkles } from 'lucide-vue-next'
 import { ElMessage } from 'element-plus'
 import LoadingState from '../../../components/base/LoadingState.vue'
-import type { CopilotMessage, CopilotObjectRef, CopilotResult } from '../../../api/copilot'
-import { catalogApi, type CatalogObject } from '../../../api/catalog'
+import type { CopilotMessage, CopilotResult } from '../../../api/copilot'
 import { useUserStore } from '../../../stores/user'
 import { useCopilotChat } from '../useCopilotChat'
-import CopilotObjectPicker from './CopilotObjectPicker.vue'
 
 const props = defineProps<{
   connectionId: number
   database: string
   dialect: string
-  targetLabel: string
   currentSql: string
   selection: string
   lastError: string
@@ -31,65 +28,53 @@ const chat = useCopilotChat({
   workspaceId: () => userStore.workspaceId ?? 0,
 })
 
-const mode = ref<'auto' | 'generate' | 'explain' | 'fix'>('auto')
 const input = ref('')
-const attachments = ref<{ sql: string; source: 'full' | 'selection' }>({ sql: '', source: 'full' })
-const errorText = ref('')
-const objects = shallowRef<CopilotObjectRef[]>([])
-const showContext = ref(false)
+const commandHint = ref('')
 const versionPick = ref<Record<string, string>>({})
 const listRef = ref<HTMLDivElement | null>(null)
 const renamedId = ref('')
 const renameValue = ref('')
 const menuId = ref('')
 const confirmDelete = ref<string>('')
-const pickerOpen = ref(false)
-const candidates = shallowRef<CatalogObject[]>([])
-const candidatesLoading = ref(false)
-const candidatesError = ref('')
-let candidateRequest: AbortController | undefined
+const detailsFor = ref('')
+const commandPattern = /^\/(fix|explain|optimize|generate|create)\s*/i
 
-const effectiveMode = computed(() => {
-  if (mode.value !== 'auto') return mode.value
-  if (errorText.value.trim()) return 'fix'
-  if (attachments.value.sql.trim()) return 'explain'
-  return 'generate'
-})
 const canSend = computed(() => {
-  if (chat.streaming.value) return false
-  if (!chat.configured.value) return false
-  if (effectiveMode.value === 'generate') return !!input.value.trim() && objects.value.length > 0
-  return !!attachments.value.sql.trim()
+  if (chat.streaming.value || !chat.configured.value) return false
+  return Boolean(input.value.trim() || props.currentSql.trim() || props.selection.trim())
 })
-function statusLabel(status: string): string {
-  const labels: Record<string, string> = {
-    streaming: '正在生成',
-    complete: '已完成',
-    failed: '失败',
-    cancelled: '已停止',
-    rejected: '未通过',
-  }
-  return labels[status] ?? status
+
+const intentLabels: Record<string, string> = {
+  chat: '通用问答',
+  create_sql: '编写 SQL',
+  explain_sql: '解释 SQL',
+  fix_sql: '纠正错误',
+  optimize_sql: '优化查询',
+  read_result: '解读结果',
+  read_schema: '查看结构',
+  clarify: '需要澄清',
 }
 
-const contextJson = computed(() => ({
-  mode: effectiveMode.value,
-  dialect: props.dialect,
-  database: props.database,
-  prompt: input.value.trim() || undefined,
-  sql: effectiveMode.value === 'generate' ? undefined : attachments.value.sql,
-  sql_source: effectiveMode.value === 'generate' ? undefined : attachments.value.source,
-  error_message: effectiveMode.value === 'fix' ? errorText.value : undefined,
-  objects: objects.value,
-}))
+const receipt = computed(() => {
+  if (!chat.resolvedIntent.value && chat.steps.value.length === 0) return ''
+  const intent = intentLabels[chat.resolvedIntent.value] ?? chat.resolvedIntent.value
+  const sources = chat.contextSources.value.length
+    ? chat.contextSources.value.join('、')
+    : '未读取上下文'
+  return `意图：${intent || '自动'} · 已读取：${sources}`
+})
 
-// 版本分组键：助手消息挂在本轮用户消息下；没有父消息的旧数据各自独立成组，
-// 避免把所有无父消息折叠成同一轮的多个版本。
-function groupKey(message: CopilotMessage): string {
-  return message.parent_message_id || message.id
+function updateCommand() {
+  const match = input.value.match(commandPattern)
+  const command = match?.[1]?.toLowerCase() ?? ''
+  commandHint.value = command
+  if (command) input.value = input.value.replace(commandPattern, '')
 }
+
+watch(input, updateCommand)
 
 const displayThread = computed(() => {
+  const groupKey = (message: CopilotMessage) => message.parent_message_id || message.id
   const groups = new Map<string, CopilotMessage[]>()
   for (const message of chat.messages.value) {
     if (message.role !== 'assistant') continue
@@ -108,15 +93,21 @@ const displayThread = computed(() => {
     return chosen.get(groupKey(message)) === message.id
   })
 })
+
 function siblingsOf(message: CopilotMessage) {
-  const key = groupKey(message)
-  return chat.messages.value.filter(item => item.role === 'assistant' && groupKey(item) === key)
+  const key = message.parent_message_id || message.id
+  return chat.messages.value.filter(item => item.role === 'assistant' && (item.parent_message_id || item.id) === key)
 }
+
 function versionLabel(message: CopilotMessage) {
   const siblings = siblingsOf(message)
-  const index = siblings.findIndex(item => item.id === message.id)
-  return { index: index + 1, total: siblings.length, key: groupKey(message) }
+  return {
+    index: siblings.findIndex(item => item.id === message.id) + 1,
+    total: siblings.length,
+    key: message.parent_message_id || message.id,
+  }
 }
+
 function switchVersion(message: CopilotMessage, step: number) {
   const siblings = siblingsOf(message)
   const { index, key } = versionLabel(message)
@@ -125,64 +116,30 @@ function switchVersion(message: CopilotMessage, step: number) {
   versionPick.value = { ...versionPick.value, [key]: next.id }
 }
 
-function refreshAttachments() {
-  const selected = props.selection.trim()
-  attachments.value = selected
-    ? { sql: selected, source: 'selection' }
-    : { sql: props.currentSql, source: 'full' }
-  errorText.value = props.lastError.trim()
-}
-watch(() => [props.selection, props.currentSql, props.lastError], refreshAttachments)
-
-function useFullSql() {
-  attachments.value = { sql: props.currentSql, source: 'full' }
-}
-function removeError() {
-  errorText.value = ''
-}
-
-async function loadCandidates() {
-  candidateRequest?.abort()
-  const request = candidateRequest = new AbortController()
-  candidatesLoading.value = true
-  candidatesError.value = ''
-  try {
-    const data = await catalogApi.objects(props.connectionId, props.database, request.signal)
-    if (request.signal.aborted) return
-    candidates.value = data.items ?? []
-  } catch (cause) {
-    if (request.signal.aborted) return
-    candidatesError.value = cause instanceof Error ? cause.message : '对象读取失败'
-  } finally {
-    if (!request.signal.aborted) candidatesLoading.value = false
+function statusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    streaming: '正在生成',
+    complete: '已完成',
+    failed: '失败',
+    cancelled: '已停止',
+    rejected: '未通过',
   }
-}
-function toggleObject(ref: CopilotObjectRef) {
-  const key = `${ref.database}|${ref.schema}|${ref.table}`
-  const exists = objects.value.some(item => `${item.database}|${item.schema}|${item.table}` === key)
-  objects.value = exists
-    ? objects.value.filter(item => `${item.database}|${item.schema}|${item.table}` !== key)
-    : [...objects.value, ref].slice(0, 8)
-}
-function openPicker() {
-  pickerOpen.value = true
-  void loadCandidates()
-}
-function objectLabel(ref: CopilotObjectRef) {
-  return ref.schema ? `${ref.schema}.${ref.table}` : ref.table
+  return labels[status] ?? status
 }
 
 function payloadBase() {
+  const command = commandHint.value
+  const text = input.value.trim()
   return {
     connection_id: props.connectionId,
     database: props.database,
-    mode: effectiveMode.value as 'generate' | 'explain' | 'fix',
     provider: chat.provider.value || undefined,
-    prompt: input.value.trim() || undefined,
-    sql: effectiveMode.value === 'generate' ? undefined : attachments.value.sql,
-    sql_source: effectiveMode.value === 'generate' ? undefined : attachments.value.source,
-    error_message: effectiveMode.value === 'fix' ? errorText.value : undefined,
-    objects: objects.value,
+    prompt: text || undefined,
+    sql: props.currentSql || undefined,
+    sql_source: props.selection.trim() ? 'selection' as const : 'full' as const,
+    selection: props.selection.trim() || undefined,
+    error_message: props.lastError.trim() || undefined,
+    explicit_intent: command as '' | 'generate' | 'explain' | 'fix' | 'optimize' | 'create',
   }
 }
 
@@ -190,20 +147,25 @@ async function send() {
   if (!canSend.value) return
   const payload = payloadBase()
   input.value = ''
+  commandHint.value = ''
   await chat.send(payload)
   scrollBottom()
 }
+
 async function regenerate(message: CopilotMessage) {
   await chat.regenerate(message, payloadBase())
   scrollBottom()
 }
+
 function stop() {
   chat.stop()
 }
+
 function insertResult(result: CopilotResult) {
   if (!result.sql || props.readOnly) return
-  emit('insert', { sql: result.sql, source: attachments.value.source })
+  emit('insert', { sql: result.sql, source: props.selection.trim() ? 'selection' : 'full' })
 }
+
 async function copyResult(result: CopilotResult) {
   if (!result.sql) return
   try {
@@ -213,6 +175,7 @@ async function copyResult(result: CopilotResult) {
     ElMessage.error('复制失败')
   }
 }
+
 function scrollBottom() {
   void nextTick(() => {
     if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
@@ -224,6 +187,7 @@ function startRename(conversationId: string, title: string) {
   renamedId.value = conversationId
   renameValue.value = title
 }
+
 async function commitRename() {
   if (!renamedId.value) return
   const title = renameValue.value.trim()
@@ -236,34 +200,31 @@ async function toggleArchive(conversationId: string) {
   menuId.value = ''
   await chat.setArchived(conversationId, !chat.archivedOnly.value)
 }
+
 async function removeConversation() {
   if (!confirmDelete.value) return
   const id = confirmDelete.value
   confirmDelete.value = ''
   await chat.deleteConversation(id)
 }
+
 async function switchArchivedFilter(value: boolean) {
   chat.archivedOnly.value = value
   await chat.loadConversations()
 }
 
 onMounted(async () => {
-  refreshAttachments()
   await chat.loadStatus()
   await chat.loadConversations()
   scrollBottom()
 })
-onBeforeUnmount(() => {
-  candidateRequest?.abort()
-  chat.dispose()
-})
+onBeforeUnmount(() => chat.dispose())
 </script>
 
 <template>
   <aside class="copilot-panel" :style="{ width: `${props.width}px` }" aria-label="SQL 助手">
     <header class="copilot-panel__head">
       <h2 class="flex items-center gap-2 text-sm font-medium"><Sparkles :size="15" class="text-accent" aria-hidden="true" /> SQL 助手</h2>
-      <span class="copilot-chip">{{ props.targetLabel || '未选择目标' }}</span>
       <span style="flex: 1" />
       <button type="button" class="ghost-button ui-control-target text-xs" @click="chat.newConversation()">＋ 新对话</button>
       <button type="button" class="ghost-button ui-icon-button" aria-label="收起 SQL 助手" @click="emit('close')">✕</button>
@@ -311,21 +272,22 @@ onBeforeUnmount(() => {
           <p v-if="chat.error.value" class="text-xs text-danger" role="alert">{{ chat.error.value }}</p>
           <div v-for="message in displayThread" :key="message.id" class="copilot-msg" :class="`copilot-msg--${message.role}`">
             <template v-if="message.role === 'user'">
-              <div class="copilot-bubble">
-                <div class="flex flex-wrap gap-1 mb-1">
-                  <span v-if="(message.content as any).mode !== 'generate'" class="copilot-chip">
-                    SQL · {{ (message.content as any).source === 'selection' ? '选中内容' : '全文' }}
-                  </span>
-                  <span v-if="(message.content as any).error" class="copilot-chip">最近错误</span>
-                  <span v-for="ref in objects" :key="`${ref.schema}.${ref.table}`" class="copilot-chip">{{ objectLabel(ref) }}</span>
-                </div>
-                {{ (message.content as any).text }}
-              </div>
+              <div class="copilot-bubble">{{ (message.content as any).text }}</div>
             </template>
             <template v-else>
               <div class="copilot-bubble copilot-bubble--assistant">
-                <div class="text-xs text-muted mb-1">
-                  {{ message.model || '模型' }} · {{ statusLabel(message.status) }}
+                <div v-if="message.id === chat.activeAssistantId.value || message.id === chat.lastMeta.value?.message_id" class="copilot-receipt">
+                  <details>
+                    <summary>{{ receipt || '正在识别意图…' }}</summary>
+                    <p class="text-xs text-muted mt-1">模型：{{ chat.lastModel.value || '默认' }} ｜ 提示词版本：{{ chat.promptVersion.value || '-' }}</p>
+                    <ul v-if="chat.steps.value.length" class="text-xs text-muted mt-1">
+                      <li v-for="(step, index) in chat.steps.value" :key="`${step.stage}-${index}`">{{ step.stage }}：{{ step.label }}</li>
+                    </ul>
+                  </details>
+                </div>
+                <div class="flex items-center gap-2 text-xs text-muted mb-1">
+                  <span class="spark">✦</span>
+                  <span>{{ chat.lastModel.value || '模型' }} · {{ statusLabel(message.status) }}</span>
                 </div>
                 <template v-if="message.id === chat.activeAssistantId.value && chat.streaming.value">
                   <p class="text-xs text-muted">{{ chat.streamingText.value.slice(-400) || '等待首个分块…' }}</p>
@@ -347,6 +309,19 @@ onBeforeUnmount(() => {
                           {{ versionLabel(message).index }} / {{ versionLabel(message).total }}
                           <button type="button" class="ghost-button !px-1 ui-control-target" @click="switchVersion(message, 1)">›</button>
                         </span>
+                        <span style="flex: 1" />
+                        <button type="button" class="ghost-button !px-1 text-xs ui-control-target"
+                          :aria-expanded="detailsFor === message.id" @click="detailsFor = detailsFor === message.id ? '' : message.id">读取详情</button>
+                      </div>
+                      <div v-if="detailsFor === message.id" class="copilot-context">
+                        <pre class="copilot-code">{{ JSON.stringify({
+                          intent: chat.resolvedIntent.value,
+                          sources: chat.contextSources.value,
+                          bytes: chat.contextSourcesBytes.value,
+                          reasons: chat.reattachedReasons.value,
+                          prompt_version: chat.promptVersion.value,
+                          system_prompt: chat.systemPrompt.value,
+                        }, null, 2) }}</pre>
                       </div>
                       <div v-if="result.validation?.checks?.length" class="flex flex-wrap gap-1 mt-1">
                         <span v-for="check in result.validation.checks" :key="check.code" class="copilot-chip"
@@ -364,53 +339,25 @@ onBeforeUnmount(() => {
             </template>
           </div>
           <p v-if="!chat.messages.value.length && !chat.messagesLoading.value" class="text-xs text-muted p-2">
-            发送一条消息开始对话。上下文会自动附上当前编辑器内容。
+            直接提问。助手会根据你的意图自行读取编辑器或结果，不需要手动添加上下文。
           </p>
         </div>
 
         <div class="copilot-composer">
-          <div class="flex flex-wrap gap-1 mb-1">
-            <span class="copilot-chip">SQL · {{ attachments.source === 'selection' ? '选中内容' : '全文' }} <button type="button" class="text-subtle" aria-label="切换为全文" @click="useFullSql">全文</button></span>
-            <span class="copilot-chip">{{ props.targetLabel }}</span>
-            <span v-if="errorText" class="copilot-chip">最近错误 <button type="button" class="text-subtle" aria-label="移除错误" @click="removeError">✕</button></span>
-            <span v-for="ref in objects" :key="`${ref.schema}.${ref.table}`" class="copilot-chip">{{ objectLabel(ref) }}
-              <button type="button" class="text-subtle" aria-label="移除对象" @click="toggleObject(ref)">✕</button></span>
-            <button type="button" class="ghost-button !py-0.5 !px-2 text-xs ui-control-target" @click="openPicker">＋ 上下文</button>
-            <button type="button" class="ghost-button !py-0.5 !px-2 text-xs ui-control-target" @click="showContext = !showContext">查看本次上下文</button>
-          </div>
-          <div v-if="showContext" class="copilot-context">
-            <p class="text-xs text-muted">
-              模型：{{ chat.provider.value || '默认' }} ｜ 提示词版本：{{ chat.promptVersion.value || '-' }}
-              ｜ 历史：{{ chat.lastMeta.value?.history_turns ?? 0 }} 轮{{ chat.lastMeta.value?.history_truncated ? '（已裁剪）' : '' }}
-              ｜ 上下文：{{ chat.lastMeta.value?.context_bytes ?? 0 }} 字节
-            </p>
-            <details open>
-              <summary class="text-xs cursor-pointer">系统提示词</summary>
-              <pre class="copilot-code">{{ chat.systemPrompt.value || '（未加载）' }}</pre>
-            </details>
-            <details>
-              <summary class="text-xs cursor-pointer">本轮上下文</summary>
-              <pre class="copilot-code">{{ JSON.stringify(contextJson, null, 2) }}</pre>
-            </details>
-          </div>
-          <textarea v-model="input" class="glass-input !py-2 text-xs" rows="2" placeholder="描述你要的查询，或继续追问…"
-            @keydown.enter.exact.prevent="send" />
-          <div class="flex items-center gap-1 mt-1">
-            <select v-model="mode" class="glass-input !py-0.5 text-xs" aria-label="任务类型">
-              <option value="auto">自动</option><option value="generate">生成</option><option value="explain">解释</option><option value="fix">纠错</option>
+          <textarea v-model="input" class="glass-input !py-2 text-xs" rows="2"
+            placeholder="直接提问，输入 /fix 或 /explain 切换指令…" @keydown.enter.exact.prevent="send" />
+          <div class="flex items-center gap-2 mt-1">
+            <select v-model="chat.provider.value" class="glass-input !py-0.5 text-xs" aria-label="模型供应方">
+              <option v-for="item in chat.providers.value" :key="item.id" :value="item.id">{{ item.label }} · {{ item.model }}</option>
             </select>
-            <span class="text-xs text-subtle">当前：{{ effectiveMode }}</span>
+            <span v-if="commandHint" class="text-xs text-subtle">{{ commandHint }}</span>
             <span style="flex: 1" />
             <button v-if="chat.streaming.value" type="button" class="ghost-button ui-control-target text-xs" @click="stop">停止</button>
-            <button type="button" class="liquid-button ui-control-target text-xs" :disabled="!canSend" @click="send">发送</button>
+            <button v-else type="button" class="liquid-button ui-control-target text-xs" :disabled="!canSend" @click="send">发送</button>
           </div>
         </div>
       </section>
     </div>
-
-    <CopilotObjectPicker :open="pickerOpen" :candidates="candidates" :selected="objects" :database="props.database"
-      :loading="candidatesLoading" :error="candidatesError" :limit="8" @toggle="toggleObject" @retry="loadCandidates"
-      @confirm="pickerOpen = false" @close="pickerOpen = false" />
 
     <div v-if="confirmDelete" class="copilot-dialog" role="dialog" aria-modal="true" aria-label="删除会话确认">
       <div class="copilot-dialog__panel">
@@ -426,7 +373,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.copilot-panel { position: absolute; top: 0; right: 0; bottom: 0; z-index: 25; display: flex; flex-direction: column; background: var(--db-surface-solid); border-left: 1px solid var(--db-border); box-shadow: -8px 0 24px rgb(35 36 34 / 10%); }
+.copilot-panel { display: flex; flex-direction: column; min-width: 0; height: 100%; background: var(--db-surface-solid); border-left: 1px solid var(--db-border); }
 .copilot-panel__head { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--db-border); }
 .copilot-panel__body { flex: 1; min-height: 0; display: flex; }
 .copilot-convs { width: 200px; border-right: 1px solid var(--db-border); display: flex; flex-direction: column; min-height: 0; }
@@ -445,13 +392,16 @@ onBeforeUnmount(() => {
 .copilot-msg--user { justify-content: flex-end; }
 .copilot-bubble { max-width: 92%; border: 1px solid var(--db-border); border-radius: 6px; padding: 8px 10px; background: var(--db-surface-overlay); font-size: 12px; line-height: 1.6; }
 .copilot-msg--user .copilot-bubble { background: var(--db-selected); border-color: transparent; }
+.copilot-receipt { border-bottom: 1px dashed var(--db-border); padding-bottom: 4px; margin-bottom: 6px; font-size: 11px; color: var(--db-text-tertiary); }
+.copilot-receipt summary { cursor: pointer; }
 .copilot-code { margin: 6px 0; padding: 8px; border: 1px solid var(--db-border); border-radius: 3px; background: var(--db-surface-inset); font-family: Consolas, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
 .copilot-chip { border: 1px solid var(--db-border); border-radius: 3px; padding: 1px 6px; font-size: 11px; color: var(--db-text-secondary); }
 .copilot-composer { border-top: 1px solid var(--db-border); padding: 8px 10px; }
+.copilot-context { margin-top: 6px; }
 .copilot-dialog { position: fixed; inset: 0; z-index: 60; background: rgb(35 36 34 / 28%); display: grid; place-items: center; }
 .copilot-dialog__panel { width: min(320px, 92vw); padding: 14px; border-radius: 6px; background: var(--db-surface-overlay); border: 1px solid var(--db-border); box-shadow: 0 8px 24px rgb(35 36 34 / 16%); display: flex; flex-direction: column; gap: 8px; }
 @media (max-width: 1023px) {
-  .copilot-panel { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: auto !important; }
+  .copilot-panel { position: fixed; inset: 0; z-index: 40; width: auto !important; border-left: 0; }
   .copilot-convs { width: 148px; }
 }
 </style>

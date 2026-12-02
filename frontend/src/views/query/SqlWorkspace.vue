@@ -203,15 +203,37 @@ const blockedReason = computed(() => activityBlockedReason.value || (closingTab.
 // ---------- 数据库 Copilot（会话式） ----------
 const copilotAvailable = computed(() => !!userStore.workspaceId && userStore.can('ai.use'))
 const copilotOpen = ref(false)
-const savedCopilotWidth = Number(localStorage.getItem('dbhub_copilot_width') || 720)
-const copilotWidth = ref(Math.min(900, Math.max(560, Number.isFinite(savedCopilotWidth) ? savedCopilotWidth : 720)))
+const defaultCopilotWidth = Math.round((typeof window !== 'undefined' ? window.innerWidth : 1440) * 0.42)
+const savedCopilotWidth = Number(localStorage.getItem('dbhub_copilot_width') || defaultCopilotWidth)
+const copilotWidth = ref(Math.min(900, Math.max(560, Number.isFinite(savedCopilotWidth) ? savedCopilotWidth : defaultCopilotWidth)))
 watch(copilotWidth, value => localStorage.setItem('dbhub_copilot_width', String(value)))
 const copilotSelection = computed(() => editor.value?.getSelection() ?? '')
 const copilotLastError = computed(() => (state.value.status === 'error' ? state.value.error : ''))
+let copilotRestoreResources = true
+
 function openCopilot() {
-  if (!copilotAvailable.value) return
+  if (!copilotAvailable.value || copilotOpen.value) return
+  copilotRestoreResources = showResources.value
+  showResources.value = false
   copilotOpen.value = true
 }
+function closeCopilot() {
+  if (!copilotOpen.value) return
+  copilotOpen.value = false
+  showResources.value = copilotRestoreResources
+}
+function toggleCopilot() {
+  if (copilotOpen.value) closeCopilot()
+  else openCopilot()
+}
+function onCopilotShortcut(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'i') {
+    event.preventDefault()
+    toggleCopilot()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onCopilotShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', onCopilotShortcut))
 function insertCopilotSuggestion(payload: { sql: string; source: 'full' | 'selection' }) {
   if (!editor.value?.applySuggestion(payload.sql, payload.source)) {
     ElMessage.error('当前编辑器无法替换，请检查是否只读或选区已变化')
@@ -782,8 +804,8 @@ onBeforeUnmount(() => {
       </button>
       <button type="button" class="ghost-button ui-control-target" aria-controls="sql-resources" :aria-pressed="mobileView === 'resources'" @click="selectMobileView('resources')">资源</button>
     </div>
-    <div ref="layout" class="sql-layout" :class="{ 'sql-layout--resources': desktop && showResources }"
-      :style="{ '--resource-width': resourceWidth + 'px', '--editor-height': editorHeight + 'px' }">
+    <div ref="layout" class="sql-layout" :class="{ 'sql-layout--resources': desktop && showResources, 'sql-layout--copilot': desktop && copilotOpen }"
+      :style="{ '--resource-width': resourceWidth + 'px', '--editor-height': editorHeight + 'px', '--copilot-width': copilotWidth + 'px' }">
     <aside v-show="desktop ? showResources : mobileView === 'resources'" id="sql-resources"
       class="glass-panel min-h-0 min-w-0 overflow-hidden" :class="{ 'sql-mobile-resources': !desktop }"
       :aria-label="desktop ? '脚本目录' : '工作台资源'">
@@ -978,6 +1000,7 @@ onBeforeUnmount(() => {
       <div v-else-if="state.status === 'error'" class="min-h-0 flex-1 overflow-auto p-4" role="alert">
         <p class="mb-2 flex items-center gap-2 text-sm text-danger"><CircleAlert class="h-4 w-4" aria-hidden="true" />执行失败</p>
         <pre class="whitespace-pre-wrap break-words font-mono text-xs leading-6 text-danger">{{ state.error }}</pre>
+        <button v-if="copilotAvailable" type="button" class="ghost-button ui-control-target mt-3" @click="openCopilot">AI 修复</button>
         <button v-if="!desktop" type="button" class="ghost-button ui-control-target mt-3" @click="showEditor">返回编辑</button>
       </div>
       <div v-else class="sql-result-message flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto px-5 py-6 text-center" :aria-busy="busy">
@@ -1025,12 +1048,14 @@ onBeforeUnmount(() => {
     </div>
     <ScriptTargetDialog v-if="scriptTargetOpen && scriptType" :tab-key="activeTab.key" :script-type="scriptType" :default-target="scriptDefaultTarget" :actual="target"
       :apply="applyScriptSelection" @close="scriptTargetOpen = false" />
-    <CopilotFab v-if="copilotAvailable && !copilotOpen" :busy="false" @open="openCopilot" />
+    <CopilotFab v-if="copilotAvailable && !copilotOpen" :busy="false" :has-error="!!copilotLastError" @open="openCopilot" />
+    <WorkbenchResizeHandle v-if="desktop && copilotOpen" v-model="copilotWidth" direction="vertical"
+      label="调整 SQL 助手宽度" :min="560" :max="900" />
     <CopilotPanel v-if="copilotOpen && copilotAvailable"
       :connection-id="connectionId ?? 0" :database="database" :dialect="sqlDialect"
-      :target-label="targetLabel" :current-sql="sql" :selection="copilotSelection"
+      :current-sql="sql" :selection="copilotSelection"
       :last-error="copilotLastError" :read-only="!!activeScript?.read_only" :width="copilotWidth"
-      @close="copilotOpen = false" @insert="insertCopilotSuggestion" />
+      @close="closeCopilot" @insert="insertCopilotSuggestion" />
     </div>
     <ScriptSaveDialog v-if="scriptSave" :initial-name="scriptSave.initialName" :initial-folder-id="scriptSave.initialFolderId"
       :save="scriptSave.save" @close="closeScriptSave" />
@@ -1070,6 +1095,8 @@ onBeforeUnmount(() => {
   .sql-workspace { display: flex; flex-direction: column; flex: 1; min-height: 420px; }
   .sql-layout { flex: 1; grid-template-rows: minmax(0, 1fr); }
   .sql-layout--resources { grid-template-columns: var(--resource-width) 8px minmax(0, 1fr); }
+  .sql-layout--copilot { grid-template-columns: minmax(0, 1fr) 8px var(--copilot-width); }
+  .sql-layout--copilot.sql-layout--resources { grid-template-columns: var(--resource-width) 8px minmax(0, 1fr) 8px var(--copilot-width); }
   .sql-workbench { position: relative; display: grid; min-height: 0; grid-template-rows: var(--editor-height) 8px minmax(0, 1fr); }
   .sql-workbench--results-hidden, .sql-workbench--chart-expanded { grid-template-rows: minmax(0, 1fr); }
   .sql-execution-target { max-width: 44%; }
