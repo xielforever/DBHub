@@ -46,6 +46,17 @@ func TestRouteRules(t *testing.T) {
 	}
 }
 
+func TestRouteSQLLikeQuestion(t *testing.T) {
+	explain := Route(context.Background(), "", Signals{Question: "这段查询会不会全表扫描？", EditorSQL: "SELECT 1"}, nil, nil)
+	if explain.Intent != IntentExplainSQL || len(explain.Sources) == 0 {
+		t.Fatalf("sql-like question should route explain: %+v", explain)
+	}
+	optimize := Route(context.Background(), "", Signals{Question: "这个查询怎么优化，为什么慢", EditorSQL: "SELECT 1"}, nil, nil)
+	if optimize.Intent != IntentOptimize {
+		t.Fatalf("performance question should route optimize: %+v", optimize)
+	}
+}
+
 func TestRouteFallsBackToClassifierAndChat(t *testing.T) {
 	classifier := &stubClassifier{plan: Plan{Intent: IntentCreateSQL, Sources: []string{SourceSchema}}}
 	plan := Route(context.Background(), "", Signals{Question: "帮我写个查询"}, classifier, nil)

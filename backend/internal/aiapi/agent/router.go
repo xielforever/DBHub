@@ -57,6 +57,16 @@ func rulePlan(signals Signals) (Plan, bool) {
 	if signals.ResultKnown && mentionsResult(signals.Question) {
 		return Plan{Intent: IntentReadResult, Sources: sourcesForIntent(IntentReadResult, signals), Reason: "询问最近结果"}, true
 	}
+	// 编辑器已有 SQL 且问题明显指向这段 SQL 时，直接解释/优化，避免路由模型误判为通用问答。
+	if strings.TrimSpace(signals.EditorSQL) != "" {
+		question := strings.ToLower(strings.TrimSpace(signals.Question))
+		if mentionsOptimize(question) {
+			return Plan{Intent: IntentOptimize, Sources: sourcesForIntent(IntentOptimize, signals), Reason: "询问查询性能"}, true
+		}
+		if mentionsSQL(question) {
+			return Plan{Intent: IntentExplainSQL, Sources: sourcesForIntent(IntentExplainSQL, signals), Reason: "询问编辑器中的 SQL"}, true
+		}
+	}
 	if strings.TrimSpace(signals.Question) == "" && strings.TrimSpace(signals.EditorSQL) != "" {
 		return Plan{Intent: IntentExplainSQL, Sources: sourcesForIntent(IntentExplainSQL, signals), Reason: "未提问但编辑器有 SQL"}, true
 	}
@@ -66,6 +76,24 @@ func rulePlan(signals Signals) (Plan, bool) {
 func mentionsResult(question string) bool {
 	for _, keyword := range []string{"结果", "返回", "数据为什么", "为什么是空", "result", "row"} {
 		if strings.Contains(strings.ToLower(question), strings.ToLower(keyword)) {
+			return true
+		}
+	}
+	return false
+}
+
+func mentionsOptimize(question string) bool {
+	for _, keyword := range []string{"优化", "慢", "性能", "瓶颈", "执行计划"} {
+		if strings.Contains(question, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
+func mentionsSQL(question string) bool {
+	for _, keyword := range []string{"解释", "这段", "这条", "这个查询", "sql", "扫描", "字段", "列", "索引", "语法"} {
+		if strings.Contains(question, keyword) {
 			return true
 		}
 	}
