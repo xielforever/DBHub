@@ -28,6 +28,41 @@ steps:
     credential: gitee
     workspace: true
 
+  - type: shell
+    name: verify-commit
+    image: ${REGISTRY}/debian:bookworm-slim
+    registry_credential: swr-auth
+    workspace: true
+    timeout_secs: 60
+    script: |
+      set -eu
+      repo=/workspace
+      if [ ! -d "$repo/.git" ]; then
+        echo "工作区缺少 .git，无法校验提交" >&2
+        exit 1
+      fi
+      headline=$(cat "$repo/.git/HEAD")
+      sha=""
+      if printf '%s' "$headline" | grep -q '^ref: '; then
+        ref=$(printf '%s' "$headline" | cut -d' ' -f2-)
+        if [ -f "$repo/.git/$ref" ]; then
+          sha=$(cat "$repo/.git/$ref")
+        elif [ -f "$repo/.git/packed-refs" ]; then
+          sha=$(grep " $ref$" "$repo/.git/packed-refs" | cut -d' ' -f1 | head -n 1 || true)
+        fi
+      else
+        sha=$headline
+      fi
+      if [ -z "$sha" ]; then
+        echo "无法从工作区解析提交：HEAD=$headline" >&2
+        exit 1
+      fi
+      if [ "$sha" != "${COMMIT_SHA}" ]; then
+        echo "提交不一致：检出=$sha 触发=${COMMIT_SHA}" >&2
+        exit 1
+      fi
+      echo "提交校验通过：$sha"
+
   - type: kaniko_build
     name: build-backend
     dockerfile: backend/Dockerfile.kaniko
@@ -187,6 +222,11 @@ steps:
         enabled: false
       backup:
         enabled: false
+
+  - type: wait
+    name: wait-settle
+    duration_secs: 5
+    when: '${DEPLOY} == "true"'
 
   - type: http_request
     name: verify-frontend

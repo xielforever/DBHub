@@ -38,6 +38,26 @@
         "META_DB_MAX_CONNS": {
           "type": "string"
         },
+        "DBHUB_MIGRATION_TIMEOUT_SECONDS": {
+          "type": "string",
+          "pattern": "^(?:[1-9]|[1-9][0-9]|[1-5][0-9]{2}|600)$"
+        },
+        "DBHUB_READINESS_TIMEOUT_SECONDS": {
+          "type": "string",
+          "pattern": "^(?:[1-9]|[1-5][0-9]|60)$"
+        },
+        "DBHUB_REDIS_PROBE_TIMEOUT_MS": {
+          "type": "string",
+          "pattern": "^(?:[1-9][0-9]{0,3}|10000)$"
+        },
+        "DBHUB_LOGIN_REDIS_TIMEOUT_MS": {
+          "type": "string",
+          "pattern": "^(?:[1-9][0-9]{0,3}|10000)$"
+        },
+        "DBHUB_CONNECTION_CHECK_PERSIST_TIMEOUT_SECONDS": {
+          "type": "string",
+          "pattern": "^(?:[1-9]|[1-5][0-9]|60)$"
+        },
         "DBHUB_TARGET_ALLOWLIST": {
           "type": "string",
           "minLength": 1

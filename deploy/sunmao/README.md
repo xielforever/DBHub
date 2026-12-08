@@ -43,15 +43,17 @@ DBHub 的常规发布通道：Gitee 镜像仓检出 → 集群内 kaniko 构建�
 
 其他约定：
 
+- `verify-commit`（`shell`）在 `clone` 后读取工作区 `.git/HEAD` 与 `.git/packed-refs`，断言检出提交等于触发提交 `${COMMIT_SHA}`；不一致立即失败，避免排队构建克隆到更新的 `main` 却沿用旧 tag。步骤使用 SWR 已有的 `debian:bookworm-slim`，不依赖 git 二进制；若工作区不再保留 `.git`，需改用含 git 的执行镜像。
 - `render-check`（`action: template`）**不挂** `kubeconfig_credential`，只做本地渲染；显式指定 `helm_version: "3.17"`。
 - `release` 使用 `kubeconfig_credential: ${KUBECONFIG_CRED}` 跨命名空间发布，同样指定 `helm_version: "3.17"`。
+- `release` 之后保留 `wait-settle`（`wait` 5 秒）再探活，与平台线上定义一致；仓库 YAML 是唯一定义，不要在平台表单里另加步骤。
 - `backend.extraVolumes.datastore-ca` 必须是 `projected` 卷，同时挂载 `dbhub-datastore-ca` 与 `dbhub-report44-fixture-ca`（`report44-fixture-ca.pem`），不得退化为单一 configMap。
-- `nodePort` 等类型化值只能放在 `values_inline`（`set` 仅支持 `--set-string`）。
+- `set` 已支持原生类型（数值/布尔）；`nodePort` 等仍建议放在 `values_inline`，便于与镜像 tag 一并审阅。
 - **编辑注意**：通过 SunMao 编排器表单保存 `helm_deploy` 步骤时，实测会丢失 `workspace` 标志（表现为 `helm template` 报 `repo deploy not found`）。优先直接修改 YAML；若使用表单，保存后回到“公共字段”确认“共享工作区”仍为开启。
 
 ## 验收
 
-- 构建日志：Gitee 检出、两个镜像推送成功、`helm template` 通过。
+- 构建日志：Gitee 检出、`verify-commit` 输出 `提交校验通过：<sha>`、两个镜像推送成功、`helm template` 通过；提交不一致时构建在镜像构建前失败。
 - 发布后：`dbhub-dbhub-backend`、`dbhub-dbhub-frontend` 各 1 副本就绪，镜像为本次 tag，Helm revision 递增。
 - HTTP：前端 `/healthz`、后端 `/api/ready`、`/api/health` 均 200；经 ELB 打开登录页并完成登录、退出。
 - 迁移：在流水线外用只读 kubectl 核对 `schema_migrations` 最大值与本次提交的迁移文件一致；后端启动日志应包含 `Nacos 配置源已启用`。
@@ -62,4 +64,4 @@ DBHub 的常规发布通道：Gitee 镜像仓检出 → 集群内 kaniko 构建�
 
 ## 能力边界
 
-SunMao 流程不覆盖：镜像摘要（digest）固定、`helm lint`、登录会话自动验收。迁移比对现在可借助 `shell` + `kubeconfig_credential` 实现，但尚未纳入本流水线。需要这些能力时使用 `scripts/deploy/xyc_release.py`（本机 Docker 构建、digest 校验、迁移逐条比对），两者并存：SunMao 为常规通道，脚本为应急与离线校验。
+SunMao 流程不覆盖：镜像摘要（digest）固定、`helm lint`、登录会话自动验收。kaniko 构建日志会打印推送后的 `@sha256`，但平台没有 step output，摘要无法回填到 Helm values，仅供人工核对。迁移比对现在可借助 `shell` + `kubeconfig_credential` 实现，但尚未纳入本流水线。需要这些能力时使用 `scripts/deploy/xyc_release.py`（本机 Docker 构建、digest 校验、迁移逐条比对），两者并存：SunMao 为常规通道，脚本为应急与离线校验。

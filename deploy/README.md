@@ -105,7 +105,7 @@ helm upgrade --install dbhub deploy/helm/dbhub --namespace dbhub \
 
 启用 `backup.enabled` 后需指定备份镜像和独立的 libpq Secret，其中含 `pg_service.conf`、`pgpass`，必要时附 CA 文件。配置在非 root init 容器中复制成 UID 65532 的 `0600` 文件，避免 Kubernetes Secret 默认所有者/权限导致 libpq 拒读。文件路径位于 `/run/dbhub-backup`。CronJob 禁止重叠、保留至少两份完成归档，备份 PVC 内为 `backups/`。计划按集群控制器时区执行，默认示例为每日 02:00；统一采用 UTC。启用后设置 `config.DBHUB_BACKUP_EXPECTED_HOURS: "24"`，并将备份复制到异地。
 
-`helm uninstall` 保留本 Chart 创建的审计/备份 PVC；删除命名空间仍会删除命名空间内的 PVC。Secret 更新需受控重启后端/JDBC。Helm 回滚不回滚数据库迁移，必须先验证旧镜像与当前 Schema 的兼容性或恢复独立元库。当前不提供后端 HPA/多副本支持。
+`helm uninstall` 保留本 Chart 创建的审计/备份 PVC；删除命名空间仍会删除命名空间内的 PVC。Secret 更新需受控重启后端/JDBC。Helm 回滚不回滚数据库迁移，必须先验证旧镜像与当前 Schema 的兼容性或恢复独立元库。当前不提供后端 HPA/多副本支持。启动迁移、就绪探针、登录限流 Redis I/O 与连接检查持久化时限可通过 `config` 的 `DBHUB_MIGRATION_TIMEOUT_SECONDS`（默认 30 秒，上限 600）、`DBHUB_READINESS_TIMEOUT_SECONDS`（默认 2 秒，上限 60）、`DBHUB_REDIS_PROBE_TIMEOUT_MS` 与 `DBHUB_LOGIN_REDIS_TIMEOUT_MS`（默认 500 毫秒，上限 10000）、`DBHUB_CONNECTION_CHECK_PERSIST_TIMEOUT_SECONDS`（默认 3 秒，上限 60）调整；预计迁移较慢时先放宽，避免启动超时触发 `--atomic` 回滚。
 
 ### xyc 本地发布
 
