@@ -19,7 +19,7 @@ params:
 steps:
   - type: print
     name: start
-    message: "DBHub branch=${BRANCH} commit=${COMMIT_SHA_SHORT} build=#${BUILD_NUMBER} deploy=${DEPLOY}"
+    message: "DBHub branch=${BRANCH} build=#${BUILD_NUMBER} deploy=${DEPLOY}"
 
   - type: git_clone
     name: clone

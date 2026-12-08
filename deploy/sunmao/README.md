@@ -44,6 +44,7 @@ DBHub 的常规发布通道：Gitee 镜像仓检出 → 集群内 kaniko 构建�
 其他约定：
 
 - `verify-commit`（`shell`）在 `clone` 后读取工作区 `.git/HEAD` 与 `.git/packed-refs`，断言检出提交等于触发提交 `${COMMIT_SHA}`；不一致立即失败，避免排队构建克隆到更新的 `main` 却沿用旧 tag。步骤使用 SWR 已有的 `debian:bookworm-slim`，不依赖 git 二进制；若工作区不再保留 `.git`，需改用含 git 的执行镜像。
+- `${COMMIT_SHA}` 与 `${COMMIT_SHA_SHORT}` 在 `git_clone` 完成后才有值；`start` 等前置步骤引用会保留字面量。提交由 `verify-commit` 在 clone 后输出，`start` 只打印 branch/build/deploy。
 - `render-check`（`action: template`）**不挂** `kubeconfig_credential`，只做本地渲染；显式指定 `helm_version: "3.17"`。
 - `release` 使用 `kubeconfig_credential: ${KUBECONFIG_CRED}` 跨命名空间发布，同样指定 `helm_version: "3.17"`。
 - `release` 之后保留 `wait-settle`（`wait` 5 秒）再探活，与平台线上定义一致；仓库 YAML 是唯一定义，不要在平台表单里另加步骤。
