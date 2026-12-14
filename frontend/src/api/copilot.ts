@@ -1,6 +1,6 @@
 import request from '../utils/request'
 
-export type CopilotMode = 'generate' | 'explain' | 'fix'
+export type CopilotMode = 'generate' | 'explain' | 'fix' | 'optimize' | 'chat'
 export type CopilotFeedbackAction = 'applied_diff' | 'copied' | 'thumbs_up' | 'thumbs_down'
 
 export interface CopilotProvider {
@@ -27,8 +27,16 @@ export interface CopilotColumn {
   nullable: boolean
 }
 
+export interface CopilotIndexSchema {
+  name: string
+  columns: string[]
+  unique?: boolean
+  primary?: boolean
+}
+
 export interface CopilotObjectSchema extends CopilotObjectRef {
   columns: CopilotColumn[]
+  indexes?: CopilotIndexSchema[]
 }
 
 export interface CopilotModelInput {
@@ -39,6 +47,7 @@ export interface CopilotModelInput {
   sql?: string
   sql_source?: string
   error_message?: string
+  explain_plan?: string
   objects: CopilotObjectSchema[]
 }
 
@@ -48,6 +57,21 @@ export interface CopilotCheck {
   detail?: string
 }
 
+export interface CopilotFinding {
+  severity: 'high' | 'medium' | 'low' | string
+  title: string
+  detail: string
+  location?: string
+}
+
+export interface CopilotIndexSuggestion {
+  table: string
+  columns: string[]
+  ddl: string
+  reason: string
+  impact?: string
+}
+
 export interface CopilotResult {
   request_id: string
   request_status: 'running' | 'succeeded' | 'failed' | 'unknown'
@@ -55,6 +79,8 @@ export interface CopilotResult {
   mode?: CopilotMode
   summary?: string
   sql?: string
+  findings?: CopilotFinding[]
+  index_suggestions?: CopilotIndexSuggestion[]
   assumptions?: string[]
   uncertainties?: string[]
   references?: CopilotObjectRef[]
