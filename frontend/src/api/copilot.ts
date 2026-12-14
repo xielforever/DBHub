@@ -1,6 +1,7 @@
 import request from '../utils/request'
 
 export type CopilotMode = 'generate' | 'explain' | 'fix'
+export type CopilotFeedbackAction = 'applied_diff' | 'copied' | 'thumbs_up' | 'thumbs_down'
 
 export interface CopilotProvider {
   id: string
@@ -12,6 +13,12 @@ export interface CopilotObjectRef {
   database: string
   schema: string
   table: string
+}
+
+export interface CopilotSuggestionsResponse {
+  tables: CopilotObjectRef[]
+  metrics: unknown[]
+  reports: unknown[]
 }
 
 export interface CopilotColumn {
@@ -167,6 +174,19 @@ export const copilotApi = {
       silentError: true,
     }),
   stop: (messageId: string) => request.post<unknown, { stopped: boolean }>(`/ai/chat/${messageId}/stop`, {}),
+  suggestions: (
+    params: { connection_id: number; database: string; q?: string; limit?: number },
+    signal?: AbortSignal,
+  ) =>
+    request.get<unknown, CopilotSuggestionsResponse>('/ai/context/suggestions', {
+      params,
+      signal,
+      silentError: true,
+    }),
+  feedback: (messageId: string, payload: { action: CopilotFeedbackAction; reason?: string }) =>
+    request.post<unknown, { recorded: boolean }>(`/ai/messages/${messageId}/feedback`, payload, {
+      silentError: true,
+    }),
 }
 
 /**
