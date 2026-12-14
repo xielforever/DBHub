@@ -1,6 +1,7 @@
 package sqlparse
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/user/dbhub/internal/aiapi"
@@ -37,6 +38,17 @@ var allowedFunctions = map[string]bool{
 	"json_extract": true, "json_unquote": true,
 }
 
+// createIndexPattern 严格匹配单条 CREATE [UNIQUE] INDEX 语句（PostgreSQL / MySQL）。
+var createIndexPattern = regexp.MustCompile(
+	`(?is)^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:` +
+		`[a-zA-Z_][a-zA-Z0-9_$]*|"[^"]+"|` + "`[^`]+`" + `)\s+ON\s+(` +
+		`(?:[a-zA-Z_][a-zA-Z0-9_$]*|"[^"]+"|` + "`[^`]+`" + `)(?:\s*\.\s*(?:[a-zA-Z_][a-zA-Z0-9_$]*|"[^"]+"|` + "`[^`]+`" + `)){0,2}` +
+		`)\s*(?:USING\s+[a-zA-Z_][a-zA-Z0-9_]*\s*)?\(([^()]+(?:\([^()]*\)[^()]*)*)\)(?:\s+WHERE\s+.+)?\s*$`,
+)
+
+// forbiddenIndexDDLToken 拦截任何混入索引建议的破坏性或写操作关键字。
+var forbiddenIndexDDLToken = regexp.MustCompile(`(?i)\b(DROP|ALTER|INSERT|UPDATE|DELETE|TRUNCATE|GRANT|REVOKE|COPY|CALL|EXEC|EXECUTE|BEGIN|COMMIT|ROLLBACK)\b`)
+
 // Validate 返回可展示的校验结论；任一项 failed 时调用方不得交付 SQL。
 func (CopilotValidator) Validate(dialect, database, query string, objects []aiapi.ObjectSchema) []aiapi.SQLCheck {
 	stmt, err := Parse(query, dialect)
@@ -62,6 +74,73 @@ func (CopilotValidator) Validate(dialect, database, query string, objects []aiap
 		objectCheck, funcCheck = validateMySQLCopilot(stmt, database, objects)
 	}
 	return append(checks, objectCheck, funcCheck)
+}
+
+// ValidateIndexes 校验 optimize 模式产出的索引建议 DDL：
+// 仅允许单条 CREATE [UNIQUE] INDEX 语句，禁止 DROP/ALTER/DML/多语句/注释注入，
+// 且目标表必须落在本次授权对象集合内（若已提供对象）。
+func (CopilotValidator) ValidateIndexes(dialect, database string, suggestions []aiapi.IndexSuggestion, objects []aiapi.ObjectSchema) aiapi.SQLCheck {
+	if len(suggestions) == 0 {
+		return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckNotApplicable}
+	}
+	set := newAllowedSet(objects)
+	for _, item := range suggestions {
+		ddl := strings.TrimSpace(item.DDL)
+		ddl = strings.TrimRight(ddl, "; \t\r\n")
+		if ddl == "" {
+			return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckFailed, Detail: "索引建议 DDL 不能为空"}
+		}
+		if strings.Contains(ddl, ";") || strings.Contains(ddl, "--") || strings.Contains(ddl, "/*") {
+			return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckFailed, Detail: "索引建议仅允许单条 CREATE INDEX 语句，禁止多语句或注释"}
+		}
+		if forbiddenIndexDDLToken.MatchString(ddl) {
+			return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckFailed, Detail: "索引建议包含禁止的 DDL/DML 关键字"}
+		}
+		matches := createIndexPattern.FindStringSubmatch(ddl)
+		if len(matches) < 3 {
+			return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckFailed, Detail: "索引建议必须为合法的单条 CREATE [UNIQUE] INDEX 语句"}
+		}
+		if strings.TrimSpace(matches[2]) == "" {
+			return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckFailed, Detail: "索引建议缺少索引列定义"}
+		}
+		ref := parseQualifiedTable(matches[1], dialect)
+		if ref.table == "" {
+			return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckFailed, Detail: "索引建议缺少目标表名"}
+		}
+		if ref.database != "" && database != "" && !strings.EqualFold(ref.database, database) {
+			return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckFailed, Detail: "索引建议指向其他数据库对象"}
+		}
+		if len(objects) > 0 && !set.hasTable(ref.schema, ref.table) {
+			return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckFailed, Detail: "索引建议指向未授权或未选择的表"}
+		}
+	}
+	return aiapi.SQLCheck{Code: "index_ddl", Status: aiapi.CheckPassed}
+}
+
+// parseQualifiedTable 解析索引 DDL 中的表引用（支持双引号/反引号和 1–3 段限定名）。
+func parseQualifiedTable(raw, dialect string) tableRef {
+	rawParts := strings.Split(raw, ".")
+	parts := make([]string, 0, len(rawParts))
+	for _, part := range rawParts {
+		cleaned := strings.TrimSpace(part)
+		cleaned = strings.Trim(cleaned, "\"`")
+		if cleaned != "" {
+			parts = append(parts, cleaned)
+		}
+	}
+	switch len(parts) {
+	case 1:
+		return tableRef{table: parts[0]}
+	case 2:
+		if dialect == "postgres" {
+			return tableRef{schema: parts[0], table: parts[1]}
+		}
+		return tableRef{database: parts[0], table: parts[1]}
+	case 3:
+		return tableRef{database: parts[0], schema: parts[1], table: parts[2]}
+	default:
+		return tableRef{}
+	}
 }
 
 // allowedSet 把授权对象整理为限定名到列集合的映射，键统一小写。
@@ -134,9 +213,6 @@ func validatePostgresCopilot(stmt *Statement, database string, objects []aiapi.O
 	aliases := map[string]tableRef{}
 	physical := map[string]tableRef{}
 	badTable, badColumn, badFunc := "", "", ""
-	// SELECT 输出别名（如 SUM(x) AS total_amount）允许在 ORDER BY／GROUP BY 中被引用，
-	// 不能当成缺失的表字段。
-	outputAliases := map[string]bool{}
 
 	// 第一遍先只收集 CTE 名称：pg_query 的 JSON 里 fromClause 可能早于 withClause 出现，
 	// 若与表收集合并会把 CTE 引用误判为物理表。
@@ -145,13 +221,11 @@ func validatePostgresCopilot(stmt *Statement, database string, objects []aiapi.O
 			ctes[strings.ToLower(text(value["ctename"]))] = true
 		}
 	})
-	// 第二遍收集表、别名、输出别名与函数；第三遍再解析字段，避免依赖遍历顺序。
+	// 第二遍收集表、别名与函数；第三遍再解析字段，避免依赖遍历顺序。
 	Walk(stmt.PG, func(key string, value map[string]any) {
 		switch key {
-		case "ResTarget":
-			if name := text(value["name"]); name != "" {
-				outputAliases[strings.ToLower(name)] = true
-			}
+		case "CommonTableExpr":
+			ctes[strings.ToLower(text(value["ctename"]))] = true
 		case "RangeVar":
 			ref := tableRef{database: text(value["catalogname"]), schema: text(value["schemaname"]), table: text(value["relname"])}
 			if ref.table == "" || (ref.schema == "" && ctes[strings.ToLower(ref.table)]) {
@@ -199,9 +273,6 @@ func validatePostgresCopilot(stmt *Statement, database string, objects []aiapi.O
 			badColumn = "引用了未知的表别名：" + qualifier
 			return
 		}
-		if outputAliases[strings.ToLower(column)] {
-			return
-		}
 		if len(ctes) > 0 {
 			return
 		}
@@ -243,7 +314,6 @@ func validateMySQLCopilot(stmt *Statement, database string, objects []aiapi.Obje
 	aliases := map[string]tableRef{}
 	physical := map[string]tableRef{}
 	badTable, badColumn, badFunc := "", "", ""
-	outputAliases := map[string]bool{}
 
 	for _, t := range stmt.Tables {
 		ref := tableRef{database: t.Database, table: t.Name}
@@ -262,10 +332,6 @@ func validateMySQLCopilot(stmt *Statement, database string, objects []aiapi.Obje
 					aliases[strings.ToLower(n.As.String())] = ref
 				}
 			}
-		case *mysqlparser.AliasedExpr:
-			if name := strings.ToLower(n.As.String()); name != "" {
-				outputAliases[name] = true
-			}
 		case *mysqlparser.FuncExpr:
 			name := strings.ToLower(n.Name.String())
 			if !allowedFunctions[name] {
@@ -278,9 +344,6 @@ func validateMySQLCopilot(stmt *Statement, database string, objects []aiapi.Obje
 					if set.hasColumn("", ref.table, column) {
 						return true, nil
 					}
-				}
-				if outputAliases[strings.ToLower(column)] {
-					return true, nil
 				}
 				badColumn = "引用了授权对象中不存在的字段：" + column
 				return true, nil

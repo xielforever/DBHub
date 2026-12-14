@@ -20,7 +20,7 @@ const (
 	PreviewBodyLimit = 24 << 10
 	// MaxPromptBytes generate 任务描述上限。
 	MaxPromptBytes = 2000
-	// MaxSQLBytes explain／fix 的 SQL 上限。
+	// MaxSQLBytes explain／fix／optimize 的 SQL 上限。
 	MaxSQLBytes = 16000
 	// MaxErrorBytes fix 的错误摘要上限。
 	MaxErrorBytes = 4000
@@ -39,6 +39,7 @@ const (
 	ModeGenerate = "generate"
 	ModeExplain  = "explain"
 	ModeFix      = "fix"
+	ModeOptimize = "optimize"
 	ModeChat     = "chat"
 )
 
@@ -62,12 +63,21 @@ type Column struct {
 	Nullable bool   `json:"nullable"`
 }
 
+// IndexSchema 是发给模型的表索引定义，只含索引名、列序与唯一/主键标记。
+type IndexSchema struct {
+	Name    string   `json:"name"`
+	Columns []string `json:"columns"`
+	Unique  bool     `json:"unique,omitempty"`
+	Primary bool     `json:"primary,omitempty"`
+}
+
 // ObjectSchema 是经服务端重新读取并授权的对象结构。
 type ObjectSchema struct {
-	Database string   `json:"database"`
-	Schema   string   `json:"schema"`
-	Table    string   `json:"table"`
-	Columns  []Column `json:"columns"`
+	Database string        `json:"database"`
+	Schema   string        `json:"schema"`
+	Table    string        `json:"table"`
+	Columns  []Column      `json:"columns"`
+	Indexes  []IndexSchema `json:"indexes,omitempty"`
 }
 
 // TargetSchema 是一次授权读取的结果，包含实际方言。
@@ -158,11 +168,11 @@ func (in *PreviewRequest) normalize() ([]string, error) {
 		if strings.TrimSpace(in.Prompt) == "" {
 			return nil, httpx.BadRequest("请描述你的问题")
 		}
-	case ModeExplain, ModeFix:
+	case ModeExplain, ModeFix, ModeOptimize:
 		if strings.TrimSpace(in.SQL) == "" {
-			return nil, httpx.BadRequest("解释或纠错必须提供 SQL")
+			return nil, httpx.BadRequest("解释、纠错或优化诊断必须提供 SQL")
 		}
-		// 解释/纠错的 prompt 表示用户针对这段 SQL 提出的问题，可选。
+		// 解释/纠错/优化的 prompt 表示用户针对这段 SQL 提出的问题，可选。
 		if runes := []rune(strings.TrimSpace(in.Prompt)); len(runes) > 2000 {
 			return nil, httpx.BadRequest("问题描述过长，请精简到 2000 字以内")
 		}
@@ -178,13 +188,17 @@ func (in *PreviewRequest) normalize() ([]string, error) {
 				return nil, httpx.BadRequest("纠错任务必须提供同次执行的错误摘要")
 			}
 		} else if strings.TrimSpace(in.ErrorMessage) != "" {
-			return nil, httpx.BadRequest("解释任务不能携带错误摘要")
+			return nil, httpx.BadRequest("解释或优化诊断任务不能携带错误摘要")
 		}
 		if len(in.Objects) == 0 {
-			warnings = append(warnings, "未提供对象结构，模型只能依据 SQL 文本分析，字段与类型可能不准确。")
+			if in.Mode == ModeOptimize {
+				warnings = append(warnings, "未提供对象结构与索引定义，模型只能依据 SQL 与执行计划分析，索引建议可能不准确。")
+			} else {
+				warnings = append(warnings, "未提供对象结构，模型只能依据 SQL 文本分析，字段与类型可能不准确。")
+			}
 		}
 	default:
-		return nil, httpx.BadRequest("mode 只能是 generate、explain 或 fix")
+		return nil, httpx.BadRequest("mode 只能是 generate、explain、fix、optimize 或 chat")
 	}
 	if len(in.Objects) > MaxObjects {
 		return nil, httpx.BadRequest(fmt.Sprintf("上下文对象最多 %d 个", MaxObjects))

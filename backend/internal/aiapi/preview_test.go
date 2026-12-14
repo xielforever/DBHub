@@ -67,7 +67,8 @@ func TestPreviewRejectsInvalidModeCombinations(t *testing.T) {
 		"generate-without-objects": `{"mode":"generate","provider":"test","connection_id":1,"database":"orders","prompt":"x"}`,
 		"generate-with-sql":        `{"mode":"generate","provider":"test","connection_id":1,"database":"orders","prompt":"x","sql":"SELECT 1","objects":[{"database":"orders","schema":"public","table":"orders"}]}`,
 		"fix-without-error":        `{"mode":"fix","provider":"test","connection_id":1,"database":"orders","sql":"SELECT 1"}`,
-		"unknown-mode":             `{"mode":"optimize","provider":"test","connection_id":1,"database":"orders","prompt":"x"}`,
+		"optimize-without-sql":     `{"mode":"optimize","provider":"test","connection_id":1,"database":"orders","prompt":"x"}`,
+		"unknown-mode":             `{"mode":"unknown","provider":"test","connection_id":1,"database":"orders","prompt":"x"}`,
 		"bad-sql-source":           `{"mode":"explain","provider":"test","connection_id":1,"database":"orders","sql":"SELECT 1","sql_source":"paragraph"}`,
 		"missing-database":         `{"mode":"explain","provider":"test","connection_id":1,"sql":"SELECT 1"}`,
 	} {

@@ -290,16 +290,32 @@ func (h *Handler) buildResult(stored storedContext, completion Completion) (Comp
 	shapeErr := checkModeShape(stored.Mode, out)
 	referenceErr := checkReferences(stored.Mode, out, objects)
 
+	hasSQL := strings.TrimSpace(out.SQL) != ""
+	needsSQLValidation := sqlProducingMode(stored.Mode) || (stored.Mode == ModeOptimize && hasSQL)
+
 	sqlChecks := []SQLCheck{}
-	if shapeErr == nil && referenceErr == nil && sqlProducingMode(stored.Mode) {
+	if shapeErr == nil && referenceErr == nil && needsSQLValidation {
 		sqlChecks = h.validator.Validate(stored.Dialect, stored.Database, out.SQL, objects)
-	} else if sqlProducingMode(stored.Mode) {
+	} else if needsSQLValidation {
 		sqlChecks = []SQLCheck{
 			{Code: "single_read_only_statement", Status: CheckNotApplicable},
 			{Code: "objects_and_columns", Status: CheckNotApplicable},
 			{Code: "functions", Status: CheckNotApplicable},
 		}
 	}
+	// optimize 模式的索引建议 DDL 必须通过确定性只允许 CREATE [UNIQUE] INDEX 校验。
+	if stored.Mode == ModeOptimize && len(out.IndexSuggestions) > 0 {
+		if shapeErr == nil && referenceErr == nil {
+			if iv, ok := h.validator.(IndexValidator); ok {
+				sqlChecks = append(sqlChecks, iv.ValidateIndexes(stored.Dialect, stored.Database, out.IndexSuggestions, objects))
+			} else {
+				sqlChecks = append(sqlChecks, SQLCheck{Code: "index_ddl", Status: CheckFailed, Detail: "未装配索引 DDL 校验器"})
+			}
+		} else {
+			sqlChecks = append(sqlChecks, SQLCheck{Code: "index_ddl", Status: CheckNotApplicable})
+		}
+	}
+
 	result.Validation = buildChecks(stored.Dialect, shapeErr, referenceErr, sqlChecks)
 	result.References = make([]ReferenceObject, 0, len(out.References))
 	for _, ref := range out.References {
@@ -307,11 +323,22 @@ func (h *Handler) buildResult(stored storedContext, completion Completion) (Comp
 	}
 	if result.Validation.Passed() {
 		result.Status = "ready"
-		if sqlProducingMode(stored.Mode) {
+		if needsSQLValidation {
 			result.SQL = out.SQL
+		}
+		if stored.Mode == ModeOptimize {
+			if len(out.Findings) > 0 {
+				result.Findings = out.Findings
+			}
+			if len(out.IndexSuggestions) > 0 {
+				result.IndexSuggestions = out.IndexSuggestions
+			}
 		}
 	} else {
 		result.Status = "rejected"
+		if stored.Mode == ModeOptimize && len(out.Findings) > 0 {
+			result.Findings = out.Findings
+		}
 	}
 	return result, nil
 }
