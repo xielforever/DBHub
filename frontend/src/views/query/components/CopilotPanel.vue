@@ -1,11 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Sparkles } from 'lucide-vue-next'
 import { ElMessage } from 'element-plus'
 import LoadingState from '../../../components/base/LoadingState.vue'
-import type { CopilotMessage, CopilotResult } from '../../../api/copilot'
+import {
+  copilotApi,
+  type CopilotFeedbackAction,
+  type CopilotMessage,
+  type CopilotObjectRef,
+  type CopilotResult,
+} from '../../../api/copilot'
 import { useUserStore } from '../../../stores/user'
 import { useCopilotChat } from '../useCopilotChat'
+import CopilotMentionPopover from './CopilotMentionPopover.vue'
+import SqlDiffOverlay from './SqlDiffOverlay.vue'
 
 const props = defineProps<{
   connectionId: number
@@ -20,6 +28,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'insert', payload: { sql: string; source: 'full' | 'selection' }): void
+  (e: 'open-new-tab', sql: string): void
 }>()
 
 const userStore = useUserStore()
@@ -29,6 +38,8 @@ const chat = useCopilotChat({
 })
 
 const input = ref('')
+const textareaRef = ref<HTMLTextAreaElement | null>(null)
+const mentionRef = ref<InstanceType<typeof CopilotMentionPopover> | null>(null)
 const commandHint = ref('')
 const versionPick = ref<Record<string, string>>({})
 const listRef = ref<HTMLDivElement | null>(null)
@@ -37,7 +48,19 @@ const renameValue = ref('')
 const menuId = ref('')
 const confirmDelete = ref<string>('')
 const detailsFor = ref('')
-const commandPattern = /^\/(fix|explain|optimize|generate|create)\s*/i
+const commandPattern = /^\/(fix|explain|optimize|generate|create)\s+/i
+
+const mentionOpen = ref(false)
+const mentionQuery = ref('')
+const mentionRange = ref<{ start: number; end: number }>({ start: 0, end: 0 })
+const mentionedObjects = shallowRef<CopilotObjectRef[]>([])
+
+const diffTarget = ref<{
+  messageId: string
+  sql: string
+  source: 'full' | 'selection'
+} | null>(null)
+const feedbackState = ref<Record<string, 'thumbs_up' | 'thumbs_down'>>({})
 
 const canSend = computed(() => {
   if (chat.streaming.value || !chat.configured.value) return false
@@ -64,14 +87,98 @@ const receipt = computed(() => {
   return `意图：${intent || '自动'} · 已读取：${sources}`
 })
 
+function mentionLabel(ref: CopilotObjectRef): string {
+  return ref.schema ? `${ref.schema}.${ref.table}` : ref.table
+}
+
+const activeMentionedObjects = computed(() =>
+  mentionedObjects.value.filter(item => input.value.includes(`@${mentionLabel(item)}`)),
+)
+
 function updateCommand() {
   const match = input.value.match(commandPattern)
   const command = match?.[1]?.toLowerCase() ?? ''
-  commandHint.value = command
-  if (command) input.value = input.value.replace(commandPattern, '')
+  if (command) {
+    commandHint.value = command
+    input.value = input.value.replace(commandPattern, '')
+  }
 }
 
 watch(input, updateCommand)
+
+function syncMentionTrigger() {
+  const el = textareaRef.value
+  if (!el) {
+    mentionOpen.value = false
+    return
+  }
+  const cursor = el.selectionStart ?? input.value.length
+  const prefix = input.value.slice(0, cursor)
+  const match = prefix.match(/(?:^|\s)@([^\s@]*)$/)
+  if (!match) {
+    mentionOpen.value = false
+    return
+  }
+  const token = match[1] ?? ''
+  const start = cursor - token.length - 1
+  mentionQuery.value = token
+  mentionRange.value = { start, end: cursor }
+  mentionOpen.value = true
+}
+
+function insertMention(ref: CopilotObjectRef) {
+  const label = mentionLabel(ref)
+  const { start, end } = mentionRange.value
+  const before = input.value.slice(0, start)
+  const after = input.value.slice(end)
+  const insertion = `@${label} `
+  input.value = `${before}${insertion}${after}`
+  mentionOpen.value = false
+
+  const key = `${ref.database}|${ref.schema}|${ref.table}`
+  const exists = mentionedObjects.value.some(item => `${item.database}|${item.schema}|${item.table}` === key)
+  if (!exists) {
+    mentionedObjects.value = [...activeMentionedObjects.value, ref].slice(0, 8)
+  }
+
+  void nextTick(() => {
+    const el = textareaRef.value
+    if (!el) return
+    const nextPos = before.length + insertion.length
+    el.focus()
+    el.setSelectionRange(nextPos, nextPos)
+  })
+}
+
+function onComposerKeydown(event: KeyboardEvent) {
+  if (mentionOpen.value) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      mentionRef.value?.move(1)
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      mentionRef.value?.move(-1)
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      mentionOpen.value = false
+      return
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      if (mentionRef.value?.confirmActive()) {
+        event.preventDefault()
+        return
+      }
+    }
+  }
+  if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault()
+    void send()
+  }
+}
 
 const displayThread = computed(() => {
   const groupKey = (message: CopilotMessage) => message.parent_message_id || message.id
@@ -130,16 +237,18 @@ function statusLabel(status: string): string {
 function payloadBase() {
   const command = commandHint.value
   const text = input.value.trim()
+  const objects = activeMentionedObjects.value
   return {
     connection_id: props.connectionId,
     database: props.database,
     provider: chat.provider.value || undefined,
     prompt: text || undefined,
     sql: props.currentSql || undefined,
-    sql_source: props.selection.trim() ? 'selection' as const : 'full' as const,
+    sql_source: props.selection.trim() ? ('selection' as const) : ('full' as const),
     selection: props.selection.trim() || undefined,
     error_message: props.lastError.trim() || undefined,
     explicit_intent: command as '' | 'generate' | 'explain' | 'fix' | 'optimize' | 'create',
+    objects: objects.length ? objects : undefined,
   }
 }
 
@@ -148,6 +257,8 @@ async function send() {
   const payload = payloadBase()
   input.value = ''
   commandHint.value = ''
+  mentionOpen.value = false
+  mentionedObjects.value = []
   await chat.send(payload)
   scrollBottom()
 }
@@ -161,16 +272,47 @@ function stop() {
   chat.stop()
 }
 
-function insertResult(result: CopilotResult) {
-  if (!result.sql || props.readOnly) return
-  emit('insert', { sql: result.sql, source: props.selection.trim() ? 'selection' : 'full' })
+function openDiff(message: CopilotMessage, result: CopilotResult) {
+  if (!result.sql) return
+  diffTarget.value = {
+    messageId: message.id,
+    sql: result.sql,
+    source: props.selection.trim() ? 'selection' : 'full',
+  }
 }
 
-async function copyResult(result: CopilotResult) {
+async function recordFeedback(messageId: string, action: CopilotFeedbackAction, silent = true) {
+  if (!messageId || messageId.startsWith('local-')) return
+  try {
+    await copilotApi.feedback(messageId, { action })
+    if (action === 'thumbs_up' || action === 'thumbs_down') {
+      feedbackState.value = { ...feedbackState.value, [messageId]: action }
+      if (!silent) ElMessage.success('已记录反馈')
+    }
+  } catch {
+    if (!silent) ElMessage.error('反馈提交失败')
+  }
+}
+
+function applyDiffTarget() {
+  const target = diffTarget.value
+  if (!target || props.readOnly) return
+  emit('insert', { sql: target.sql, source: target.source })
+  void recordFeedback(target.messageId, 'applied_diff', true)
+  diffTarget.value = null
+}
+
+function openDiffInNewTab(sql: string) {
+  emit('open-new-tab', sql)
+  diffTarget.value = null
+}
+
+async function copyResult(message: CopilotMessage, result: CopilotResult) {
   if (!result.sql) return
   try {
     await navigator.clipboard.writeText(result.sql)
     ElMessage.success('已复制')
+    void recordFeedback(message.id, 'copied', true)
   } catch {
     ElMessage.error('复制失败')
   }
@@ -279,7 +421,7 @@ onBeforeUnmount(() => chat.dispose())
                 <div v-if="message.id === chat.activeAssistantId.value || message.id === chat.lastMeta.value?.message_id" class="copilot-receipt">
                   <details>
                     <summary>{{ receipt || '正在识别意图…' }}</summary>
-                    <p class="text-xs text-muted mt-1">模型：{{ chat.lastModel.value || '默认' }} ｜ 提示词版本：{{ chat.promptVersion.value || '-' }}</p>
+                    <p class="text-xs text-muted mt-1">模型：{{ message.model || chat.lastModel.value || '默认' }} ｜ 提示词版本：{{ chat.promptVersion.value || '-' }}</p>
                     <ul v-if="chat.steps.value.length" class="text-xs text-muted mt-1">
                       <li v-for="(step, index) in chat.steps.value" :key="`${step.stage}-${index}`">{{ step.stage }}：{{ step.label }}</li>
                     </ul>
@@ -287,7 +429,7 @@ onBeforeUnmount(() => chat.dispose())
                 </div>
                 <div class="flex items-center gap-2 text-xs text-muted mb-1">
                   <span class="spark">✦</span>
-                  <span>{{ chat.lastModel.value || '模型' }} · {{ statusLabel(message.status) }}</span>
+                  <span>{{ message.model || (message.id === chat.activeAssistantId.value ? chat.lastModel.value : '') || '模型' }} · {{ statusLabel(message.status) }}</span>
                 </div>
                 <template v-if="message.id === chat.activeAssistantId.value && chat.streaming.value">
                   <p class="text-xs text-muted">{{ chat.streamingText.value.slice(-400) || '等待首个分块…' }}</p>
@@ -298,12 +440,18 @@ onBeforeUnmount(() => chat.dispose())
                     <template v-if="result">
                       <p class="text-xs">{{ result.summary }}</p>
                       <pre v-if="result.sql" class="copilot-code">{{ result.sql }}</pre>
-                      <div class="flex flex-wrap gap-1 mt-1">
-                        <button v-if="result.status === 'ready' && result.sql && !props.readOnly" type="button"
-                          class="liquid-button !py-1 !px-2 text-xs ui-control-target" @click="insertResult(result)">替换编辑器</button>
+                      <div class="flex flex-wrap items-center gap-1 mt-1">
+                        <button v-if="result.status === 'ready' && result.sql" type="button"
+                          class="liquid-button !py-1 !px-2 text-xs ui-control-target" @click="openDiff(message, result)">对比并应用</button>
                         <button v-if="result.sql" type="button" class="ghost-button !py-1 !px-2 text-xs ui-control-target"
-                          @click="copyResult(result)">复制</button>
+                          @click="copyResult(message, result)">复制</button>
                         <button type="button" class="ghost-button !py-1 !px-2 text-xs ui-control-target" @click="regenerate(message)">重新生成</button>
+                        <button type="button" class="ghost-button !py-1 !px-1.5 text-xs ui-control-target"
+                          aria-label="有帮助" :aria-pressed="feedbackState[message.id] === 'thumbs_up'"
+                          @click="recordFeedback(message.id, 'thumbs_up', false)">👍</button>
+                        <button type="button" class="ghost-button !py-1 !px-1.5 text-xs ui-control-target"
+                          aria-label="需改进" :aria-pressed="feedbackState[message.id] === 'thumbs_down'"
+                          @click="recordFeedback(message.id, 'thumbs_down', false)">👎</button>
                         <span v-if="versionLabel(message).total > 1" class="text-xs text-subtle">
                           <button type="button" class="ghost-button !px-1 ui-control-target" @click="switchVersion(message, -1)">‹</button>
                           {{ versionLabel(message).index }} / {{ versionLabel(message).total }}
@@ -339,18 +487,41 @@ onBeforeUnmount(() => chat.dispose())
             </template>
           </div>
           <p v-if="!chat.messages.value.length && !chat.messagesLoading.value" class="text-xs text-muted p-2">
-            直接提问。助手会根据你的意图自行读取编辑器或结果，不需要手动添加上下文。
+            直接提问，输入 @ 可快速引用数据表。助手会根据你的意图自行读取编辑器或结果。
           </p>
         </div>
 
         <div class="copilot-composer">
-          <textarea v-model="input" class="glass-input !py-2 text-xs" rows="2"
-            placeholder="直接提问，输入 /fix 或 /explain 切换指令…" @keydown.enter.exact.prevent="send" />
+          <CopilotMentionPopover
+            ref="mentionRef"
+            :open="mentionOpen"
+            :connection-id="props.connectionId"
+            :database="props.database"
+            :query="mentionQuery"
+            :selected-count="activeMentionedObjects.length"
+            :limit="8"
+            @select="insertMention"
+            @close="mentionOpen = false"
+          />
+          <textarea
+            ref="textareaRef"
+            v-model="input"
+            class="glass-input !py-2 text-xs"
+            rows="2"
+            placeholder="直接提问，输入 @ 引用表，或 /fix /explain 切换指令…"
+            @input="syncMentionTrigger"
+            @click="syncMentionTrigger"
+            @keyup="syncMentionTrigger"
+            @keydown="onComposerKeydown"
+          />
           <div class="flex items-center gap-2 mt-1">
             <select v-model="chat.provider.value" class="glass-input !py-0.5 text-xs" aria-label="模型供应方">
               <option v-for="item in chat.providers.value" :key="item.id" :value="item.id">{{ item.label }} · {{ item.model }}</option>
             </select>
-            <span v-if="commandHint" class="text-xs text-subtle">{{ commandHint }}</span>
+            <span v-if="commandHint" class="copilot-chip">
+              /{{ commandHint }}
+              <button type="button" class="text-subtle" aria-label="清除指令" @click="commandHint = ''">✕</button>
+            </span>
             <span style="flex: 1" />
             <button v-if="chat.streaming.value" type="button" class="ghost-button ui-control-target text-xs" @click="stop">停止</button>
             <button v-else type="button" class="liquid-button ui-control-target text-xs" :disabled="!canSend" @click="send">发送</button>
@@ -358,6 +529,18 @@ onBeforeUnmount(() => chat.dispose())
         </div>
       </section>
     </div>
+
+    <SqlDiffOverlay
+      :open="!!diffTarget"
+      :original="diffTarget?.source === 'selection' ? props.selection : props.currentSql"
+      :modified="diffTarget?.sql ?? ''"
+      :source="diffTarget?.source ?? 'full'"
+      :read-only="props.readOnly"
+      :dialect="props.dialect"
+      @apply="applyDiffTarget"
+      @open-new-tab="openDiffInNewTab"
+      @close="diffTarget = null"
+    />
 
     <div v-if="confirmDelete" class="copilot-dialog" role="dialog" aria-modal="true" aria-label="删除会话确认">
       <div class="copilot-dialog__panel">
@@ -396,7 +579,7 @@ onBeforeUnmount(() => chat.dispose())
 .copilot-receipt summary { cursor: pointer; }
 .copilot-code { margin: 6px 0; padding: 8px; border: 1px solid var(--db-border); border-radius: 3px; background: var(--db-surface-inset); font-family: Consolas, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
 .copilot-chip { border: 1px solid var(--db-border); border-radius: 3px; padding: 1px 6px; font-size: 11px; color: var(--db-text-secondary); }
-.copilot-composer { border-top: 1px solid var(--db-border); padding: 8px 10px; }
+.copilot-composer { position: relative; border-top: 1px solid var(--db-border); padding: 8px 10px; }
 .copilot-context { margin-top: 6px; }
 .copilot-dialog { position: fixed; inset: 0; z-index: 60; background: rgb(35 36 34 / 28%); display: grid; place-items: center; }
 .copilot-dialog__panel { width: min(320px, 92vw); padding: 14px; border-radius: 6px; background: var(--db-surface-overlay); border: 1px solid var(--db-border); box-shadow: 0 8px 24px rgb(35 36 34 / 16%); display: flex; flex-direction: column; gap: 8px; }
