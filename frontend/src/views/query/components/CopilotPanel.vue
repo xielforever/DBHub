@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { Sparkles } from 'lucide-vue-next'
 import { ElMessage } from 'element-plus'
 import LoadingState from '../../../components/base/LoadingState.vue'
 import {
   copilotApi,
   type CopilotFeedbackAction,
+  type CopilotIndexSuggestion,
   type CopilotMessage,
   type CopilotObjectRef,
   type CopilotResult,
@@ -22,6 +24,7 @@ const props = defineProps<{
   currentSql: string
   selection: string
   lastError: string
+  explainPlan?: string
   readOnly: boolean
   width: number
 }>()
@@ -31,6 +34,7 @@ const emit = defineEmits<{
   (e: 'open-new-tab', sql: string): void
 }>()
 
+const router = useRouter()
 const userStore = useUserStore()
 const chat = useCopilotChat({
   token: () => userStore.token ?? '',
@@ -41,6 +45,7 @@ const input = ref('')
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const mentionRef = ref<InstanceType<typeof CopilotMentionPopover> | null>(null)
 const commandHint = ref('')
+const pendingExplainPlan = ref('')
 const versionPick = ref<Record<string, string>>({})
 const listRef = ref<HTMLDivElement | null>(null)
 const renamedId = ref('')
@@ -62,9 +67,11 @@ const diffTarget = ref<{
 } | null>(null)
 const feedbackState = ref<Record<string, 'thumbs_up' | 'thumbs_down'>>({})
 
+const activeExplainPlan = computed(() => pendingExplainPlan.value.trim() || props.explainPlan?.trim() || '')
+
 const canSend = computed(() => {
   if (chat.streaming.value || !chat.configured.value) return false
-  return Boolean(input.value.trim() || props.currentSql.trim() || props.selection.trim())
+  return Boolean(input.value.trim() || props.currentSql.trim() || props.selection.trim() || activeExplainPlan.value)
 })
 
 const intentLabels: Record<string, string> = {
@@ -234,6 +241,22 @@ function statusLabel(status: string): string {
   return labels[status] ?? status
 }
 
+function findingSeverityLabel(severity: string): string {
+  const labels: Record<string, string> = {
+    high: '高',
+    medium: '中',
+    low: '低',
+  }
+  return labels[severity.toLowerCase()] ?? (severity || '中')
+}
+
+function findingSeverityClass(severity: string): string {
+  const level = severity.toLowerCase()
+  if (level === 'high') return 'copilot-finding--high'
+  if (level === 'low') return 'copilot-finding--low'
+  return 'copilot-finding--medium'
+}
+
 function payloadBase() {
   const command = commandHint.value
   const text = input.value.trim()
@@ -247,6 +270,7 @@ function payloadBase() {
     sql_source: props.selection.trim() ? ('selection' as const) : ('full' as const),
     selection: props.selection.trim() || undefined,
     error_message: props.lastError.trim() || undefined,
+    explain_plan: activeExplainPlan.value || undefined,
     explicit_intent: command as '' | 'generate' | 'explain' | 'fix' | 'optimize' | 'create',
     objects: objects.length ? objects : undefined,
   }
@@ -257,10 +281,26 @@ async function send() {
   const payload = payloadBase()
   input.value = ''
   commandHint.value = ''
+  pendingExplainPlan.value = ''
   mentionOpen.value = false
   mentionedObjects.value = []
   await chat.send(payload)
   scrollBottom()
+}
+
+/**
+ * 供 EXPLAIN 执行计划视图一键发起性能诊断（optimize 模式）。
+ * 仅触发诊断与建议输出，绝不在工作台自动执行任何 DDL。
+ */
+async function startOptimize(planText?: string) {
+  if (chat.streaming.value || !chat.configured.value) return
+  const plan = (planText ?? props.explainPlan ?? '').trim()
+  pendingExplainPlan.value = plan
+  commandHint.value = 'optimize'
+  if (!input.value.trim()) {
+    input.value = '请诊断当前 SQL 与执行计划的性能瓶颈，并给出查询改写或索引建议'
+  }
+  await send()
 }
 
 async function regenerate(message: CopilotMessage) {
@@ -318,6 +358,41 @@ async function copyResult(message: CopilotMessage, result: CopilotResult) {
   }
 }
 
+async function copyIndexDdl(suggestion: CopilotIndexSuggestion) {
+  if (!suggestion.ddl) return
+  try {
+    await navigator.clipboard.writeText(suggestion.ddl)
+    ElMessage.success('已复制 DDL')
+  } catch {
+    ElMessage.error('复制失败')
+  }
+}
+
+/**
+ * 索引 DDL 严禁在查询工作台直接执行；点击后携带上下文参数跳转变更工单页。
+ */
+function createIndexTicket(suggestion: CopilotIndexSuggestion) {
+  const table = suggestion.table.trim()
+  const cols = (suggestion.columns ?? []).filter(Boolean).join(', ')
+  const title = table
+    ? `为 ${table}${cols ? ` (${cols})` : ''} 新增索引`
+    : 'AI 执行计划诊断索引变更'
+  const query: Record<string, string> = {
+    table,
+    db: props.database,
+    database: props.database,
+    title,
+    sql: suggestion.ddl,
+    type: 'index',
+    risk: 'low',
+    reason: suggestion.reason,
+  }
+  if (props.connectionId) {
+    query.connection_id = String(props.connectionId)
+  }
+  void router.push({ path: '/tickets', query })
+}
+
 function scrollBottom() {
   void nextTick(() => {
     if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
@@ -361,6 +436,8 @@ onMounted(async () => {
   scrollBottom()
 })
 onBeforeUnmount(() => chat.dispose())
+
+defineExpose({ startOptimize })
 </script>
 
 <template>
@@ -439,7 +516,61 @@ onBeforeUnmount(() => chat.dispose())
                   <template v-for="result in [chat.applyResult(message)]" :key="`r-${message.id}`">
                     <template v-if="result">
                       <p class="text-xs">{{ result.summary }}</p>
+
+                      <div v-if="result.findings?.length" class="copilot-findings" aria-label="性能瓶颈诊断">
+                        <p class="copilot-section-title">性能瓶颈诊断（{{ result.findings.length }}）</p>
+                        <article
+                          v-for="(finding, idx) in result.findings"
+                          :key="`f-${idx}-${finding.title}`"
+                          class="copilot-finding"
+                          :class="findingSeverityClass(finding.severity)"
+                        >
+                          <div class="copilot-finding__head">
+                            <span class="copilot-finding__badge">{{ findingSeverityLabel(finding.severity) }}</span>
+                            <strong class="text-xs">{{ finding.title }}</strong>
+                            <span v-if="finding.location" class="copilot-chip font-mono">{{ finding.location }}</span>
+                          </div>
+                          <p class="text-xs text-muted">{{ finding.detail }}</p>
+                        </article>
+                      </div>
+
                       <pre v-if="result.sql" class="copilot-code">{{ result.sql }}</pre>
+
+                      <div v-if="result.index_suggestions?.length" class="copilot-indexes" aria-label="索引建议">
+                        <p class="copilot-section-title">索引建议（需走变更工单，工作台不直接执行 DDL）</p>
+                        <article
+                          v-for="(suggestion, idx) in result.index_suggestions"
+                          :key="`idx-${idx}-${suggestion.table}`"
+                          class="copilot-index-card"
+                        >
+                          <div class="copilot-index-card__head">
+                            <span class="copilot-chip font-mono">{{ suggestion.table }}</span>
+                            <span v-if="suggestion.columns?.length" class="copilot-chip font-mono">
+                              列：{{ suggestion.columns.join(', ') }}
+                            </span>
+                          </div>
+                          <p class="text-xs">{{ suggestion.reason }}</p>
+                          <p v-if="suggestion.impact" class="text-xs text-muted">影响说明：{{ suggestion.impact }}</p>
+                          <pre class="copilot-code">{{ suggestion.ddl }}</pre>
+                          <div class="flex flex-wrap items-center gap-1">
+                            <button
+                              type="button"
+                              class="ghost-button !py-1 !px-2 text-xs ui-control-target"
+                              @click="copyIndexDdl(suggestion)"
+                            >
+                              复制 DDL
+                            </button>
+                            <button
+                              type="button"
+                              class="liquid-button !py-1 !px-2 text-xs ui-control-target"
+                              @click="createIndexTicket(suggestion)"
+                            >
+                              提交变更工单
+                            </button>
+                          </div>
+                        </article>
+                      </div>
+
                       <div class="flex flex-wrap items-center gap-1 mt-1">
                         <button v-if="result.status === 'ready' && result.sql" type="button"
                           class="liquid-button !py-1 !px-2 text-xs ui-control-target" @click="openDiff(message, result)">对比并应用</button>
@@ -487,7 +618,7 @@ onBeforeUnmount(() => chat.dispose())
             </template>
           </div>
           <p v-if="!chat.messages.value.length && !chat.messagesLoading.value" class="text-xs text-muted p-2">
-            直接提问，输入 @ 可快速引用数据表。助手会根据你的意图自行读取编辑器或结果。
+            直接提问，输入 @ 可快速引用数据表。助手会根据你的意图自行读取编辑器、执行计划或结果。
           </p>
         </div>
 
@@ -508,7 +639,7 @@ onBeforeUnmount(() => chat.dispose())
             v-model="input"
             class="glass-input !py-2 text-xs"
             rows="2"
-            placeholder="直接提问，输入 @ 引用表，或 /fix /explain 切换指令…"
+            placeholder="直接提问，输入 @ 引用表，或 /fix /explain /optimize 切换指令…"
             @input="syncMentionTrigger"
             @click="syncMentionTrigger"
             @keyup="syncMentionTrigger"
@@ -579,6 +710,15 @@ onBeforeUnmount(() => chat.dispose())
 .copilot-receipt summary { cursor: pointer; }
 .copilot-code { margin: 6px 0; padding: 8px; border: 1px solid var(--db-border); border-radius: 3px; background: var(--db-surface-inset); font-family: Consolas, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
 .copilot-chip { border: 1px solid var(--db-border); border-radius: 3px; padding: 1px 6px; font-size: 11px; color: var(--db-text-secondary); }
+.copilot-section-title { margin: 8px 0 4px; font-size: 11px; font-weight: 600; color: var(--db-text-secondary); }
+.copilot-findings, .copilot-indexes { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.copilot-finding, .copilot-index-card { border: 1px solid var(--db-border); border-radius: 4px; padding: 6px 8px; background: var(--db-surface-inset); display: flex; flex-direction: column; gap: 4px; }
+.copilot-finding--high { border-left: 3px solid var(--db-danger); }
+.copilot-finding--medium { border-left: 3px solid var(--db-warning, #d97706); }
+.copilot-finding--low { border-left: 3px solid var(--db-accent); }
+.copilot-finding__head, .copilot-index-card__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.copilot-finding__badge { border-radius: 3px; padding: 0 5px; font-size: 10px; font-weight: 600; background: var(--db-surface-overlay); border: 1px solid var(--db-border); }
+.copilot-finding--high .copilot-finding__badge { color: var(--db-danger); border-color: var(--db-danger); }
 .copilot-composer { position: relative; border-top: 1px solid var(--db-border); padding: 8px 10px; }
 .copilot-context { margin-top: 6px; }
 .copilot-dialog { position: fixed; inset: 0; z-index: 60; background: rgb(35 36 34 / 28%); display: grid; place-items: center; }

@@ -102,7 +102,7 @@ func modeForIntent(intent agent.Intent) (string, bool) {
 	case agent.IntentFixSQL:
 		return ModeFix, true
 	case agent.IntentOptimize:
-		return ModeExplain, true
+		return ModeOptimize, true
 	case agent.IntentChat, agent.IntentReadResult, agent.IntentReadSchema, agent.IntentClarify:
 		return ModeChat, true
 	default:

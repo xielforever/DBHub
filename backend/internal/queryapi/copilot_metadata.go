@@ -9,7 +9,7 @@ import (
 )
 
 // SchemaObjects 实现 aiapi.MetadataSource：以当前请求主体重新核对目标归属、
-// 来源状态与元数据能力，然后按对象读取字段结构。
+// 来源状态与元数据能力，然后按对象读取字段与索引结构。
 //
 // 该适配器只读结构，不执行用户 SQL、不读取业务行，也不向调用方返回连接句柄、
 // 凭据或目标主机信息。任何对象不可读时整体失败，避免把部分上下文当成完整上下文。
@@ -56,8 +56,21 @@ func (h *Handler) SchemaObjects(r *http.Request, connectionID int64, database st
 		for _, col := range cols {
 			columns = append(columns, aiapi.Column{Name: col.Name, Type: col.DataType, Nullable: col.IsNullable})
 		}
+		// 尽力补充表索引定义，供 optimize 模式诊断；视图或连接器不支持时不阻断列读取。
+		var indexes []aiapi.IndexSchema
+		if meta, descErr := target.DescribeTable(r.Context(), handle, database, ref.Schema, ref.Table, "table"); descErr == nil && len(meta.Indexes) > 0 {
+			indexes = make([]aiapi.IndexSchema, 0, len(meta.Indexes))
+			for _, idx := range meta.Indexes {
+				indexes = append(indexes, aiapi.IndexSchema{
+					Name:    idx.Name,
+					Columns: idx.Columns,
+					Unique:  idx.IsUnique,
+					Primary: idx.IsPrimary,
+				})
+			}
+		}
 		objects = append(objects, aiapi.ObjectSchema{
-			Database: database, Schema: ref.Schema, Table: ref.Table, Columns: columns,
+			Database: database, Schema: ref.Schema, Table: ref.Table, Columns: columns, Indexes: indexes,
 		})
 	}
 	return aiapi.TargetSchema{Dialect: dialect, Objects: objects}, nil
